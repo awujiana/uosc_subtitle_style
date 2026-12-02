@@ -55,7 +55,7 @@
    ```bash
    # 语法（glob 相对路径，须在仓库根下跑；含 tools/ 下的真机探针，共 41 个文件）
    luajit tools/lua-syntax-check.lua
-   # 单元测试（458 条断言，含 T60 画面边界守护、T61 中日双语字号层级）
+   # 单元测试（466 条断言，含 T61 中日双语字号层级、T62/T63 淡入淡出不采样）
    luajit tools/sub-style-test.lua
    # conf 静态门禁（按 mpv 解析语义复算：键集合/布尔/数值/字符串含 #，共 52 项）
    python tools/sub-style-conf-verify.py
