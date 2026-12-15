@@ -1664,7 +1664,9 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 > `sub-font-size` 统一渲染对白，压平 CN/JP 字号层级——用户实机实证：
 > `font=Noto` 状态启动时切 force，Dial-CN=78 与 Dial-JP=52 渲染成同字号；
 > `wants_force()` 在 `bilingual_preserve` 时短路，file-loaded 识别双语后
-> force→scale 切回，样式表字号随新渲染立即恢复）。样式级彩色仍由黑白预设
+> force→scale 切回，样式表字号随新渲染立即恢复；**force 触发条件进一步
+> 收紧到显式 `size` / `outline`（全部文件）**——字体/颜色不再切 force，
+> 彩色→黑白经样式表完成、字号层级全程保留，黑白字幕不动）。样式级彩色仍由黑白预设
 > 经样式表 `PrimaryColour` / `OutlineColour` 替换（不走 force）；**内联
 > `\1c` 逐词彩色（强调词/歌词）在双语文件上保留原色**——歌词不是对白
 > 对话字幕，样式表覆盖不了内联标签（用户确认，2026-12-15）。定向键必须

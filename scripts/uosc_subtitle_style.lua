@@ -827,10 +827,12 @@ local function has_style(t)
         or t.color ~= nil or t.outline ~= nil or t.outline_color ~= nil
 end
 
--- force 只对字体/字号有必要（粗体走列表即可，force 反而会额外扁平配色）
+-- force 只对显式字号/描边有必要（v1.0.18 起字体/颜色不再触发 force：
+-- force 用 sub-font-size 统一渲染对白，会把多 Style 字号层级压平——
+-- 用户实机报障 Dial-CN=78/Dial-JP=52 渲染成同字号；字体走样式表
+-- FontName、颜色走样式表 PrimaryColour/OutlineColour，字号层级保留）
 local function needs_force(t)
-    return t.font ~= nil or t.size ~= nil or t.color ~= nil
-        or t.outline ~= nil or t.outline_color ~= nil
+    return t.size ~= nil or t.outline ~= nil
 end
 
 -- 某轨是否应当启用 force：该轨有字体/字号样式，且（它是目标轨 或 与目标轨样式相同）
@@ -1347,6 +1349,38 @@ local function schedule_override(prop, final_value)
     end)
 end
 
+-- v1.0.18：字体不再切 force 后，scale/yes 基线（渲染**真实 ASS 轨**）下的
+-- 字体改动需要补一次轻量重建——configure_ass 的选择性覆盖在 scale/yes 下
+-- 不含 FONT_NAME 位，样式表 FontName 也只在解码器 init 时写入
+-- （sd_ass.c: mp_ass_add_default_styles → ass_process_force_style），故
+-- 「顶部/定位字幕一并改样式」的 FontName 必须经历一次 UPDATE_SUB_HARD 重建
+-- 才生效。override 取值变化本身就会触发该重建：先写一个不同于基线、
+-- 也**不是 force** 的中间模式，下一 tick 写回基线，最后一次重建必读到新字体。
+-- 全程不经过 force ⇒ sub-font-size 通道不参与，多 Style 字号层级不受影响；
+-- 两跳只碰目标轨自己的 override 属性，另一轨不动。
+-- 回写前校验当前值仍是中间值：期间若插入了其它样式动作（如显式字号切到
+-- force），绝不覆盖它们的最终值。
+-- strip 基线不走这里：shadow_track 的默认样式随 configure_ass 重烘（真机实测
+-- show-text 微扰即可让 sub-font 生效）；force 基线的选择性覆盖本就含 FONT_NAME
+-- 位，同样微扰即可——两条路保持「稳态零重建」。
+local function schedule_font_rebuild(prop, baseline_value)
+    local delay = o.rebuild_delay or 0.12
+    local intermediate = baseline_value == 'yes' and 'scale' or 'yes'
+    -- mpv 的 Lua 定时器在对象被 GC 后会停摆，必须保留返回值引用
+    -- （真机实测：0.24s 的回写定时器不持引用时从未触发）。
+    -- 定时器挂进既有 runtime 表，不再新增主 chunk 局部量（LuaJIT 200 上限）。
+    runtime.font_rebuild_timers = runtime.font_rebuild_timers or {}
+    local timers = runtime.font_rebuild_timers
+    timers[#timers + 1] = mp.add_timeout(delay, function()
+        mp.set_property_native(prop, intermediate)
+    end)
+    timers[#timers + 1] = mp.add_timeout(delay * 2, function()
+        if mp.get_property_native(prop) == intermediate then
+            mp.set_property_native(prop, baseline_value)
+        end
+    end)
+end
+
 --------------------------------------------------------------------
 -- CN+JP 双语自动布局（per-file 覆盖层，不落状态、不跨文件泄漏）
 -- 语言识别双路：内封轨读 track-list.lang；外挂轨 mpv 不给 lang(恒 nil)，
@@ -1484,8 +1518,12 @@ local function apply_all(dance, rebuild)
     -- 共享属性：把字幕盒居中在黑条内（上下对称，故一条 margin 同时服务两轨）
     if barfit_active() then write_prop('sub-margin-y', barfit.margin_y) end
 
-    -- 共享样式通道 = 目标轨的样式
+    -- 共享样式通道 = 目标轨的样式。v1.0.18 起字体不再切 force，这里记录
+    -- sub-font 是否真的变了：变了且 override 无需切换时，要走两跳重建
+    -- （schedule_font_rebuild），仅靠 OSD 微扰字体不生效（见该函数注释）。
+    local font_before = mp.get_property('sub-font')
     apply_style_channel(cur())
+    local font_changed = mp.get_property('sub-font') ~= font_before
 
     local t_final = wants_force(cur()) and 'force' or baseline_override()
     local o_final = wants_force(other()) and 'force'
@@ -1499,12 +1537,18 @@ local function apply_all(dance, rebuild)
     end
 
     if rebuild then
-        -- 目标轨：只有 override 模式**需要切换**时才重建（进入/退出 force）。
-        -- 已经是目标模式时完全不碰解码器，仅用 OSD 微扰让 configure_ass
-        -- 重跑——这样字体/字号/描边改动 0.2s 内生效且字幕流不中断。
+        -- 目标轨：override 模式需要切换（进入/退出 force）→ 延迟设一次，
+        -- 这次取值变化触发的重建会读到新样式属性。已是目标模式时：
+        -- scale/yes 基线 + 开启全样式覆盖 ⇒ 样式表 FontName 只在重建时生效，
+        -- 用两跳重建补一次（schedule_font_rebuild，不经 force）；
+        -- strip/force 基线与其余字号/描边/颜色改动仅用 OSD 微扰让
+        -- configure_ass 重跑，0.2s 内生效且字幕流不中断（稳态零重建）。
         local t_now = mp.get_property_native(override_prop())
         if t_now ~= t_final then
             schedule_override(override_prop(), t_final)
+        elseif font_changed and runtime.override_all
+            and (t_now == 'scale' or t_now == 'yes') then
+            schedule_font_rebuild(override_prop(), t_now)
         else
             nudge_reconfigure()
         end

@@ -426,14 +426,14 @@ local list = env.props['sub-ass-style-overrides'] or {}
 check('font-in-shared-list-for-pos-signs',
     #list == 1 and list[1] == 'FontName=Noto Serif CJK SC',
     table.concat(list, ' | '))
--- 字体 ⇒ 需要 force ⇒ 延迟一个 tick 后 override 变 force
+-- 字体 ⇒ v1.0.18 起不再触发 force（走样式表 FontName，字号层级保留）
 check('font-defers-force', env.props['sub-ass-override'] == 'scale')
 flush_timers()
-check('font-forces-after-flush', env.props['sub-ass-override'] == 'force',
+check('font-forces-after-flush', env.props['sub-ass-override'] == 'scale',
     tostring(env.props['sub-ass-override']))
 
--- T6b 分轨：主字幕设字体后，次字幕轨保持 scale 基线；
---    但列表（解码器级共享）里 FontName 会写入 —— 这是覆盖 \pos 字幕的代价，
+-- T6b 分轨：主字幕设字体后（v1.0.18 起不再 force），次字幕轨保持 scale 基线；
+--    列表（解码器级共享）里 FontName 仍写入 —— 这是覆盖 \pos 字幕的代价，
 --    用户可用菜单「顶部/定位字幕一并改样式」关掉回到纯分轨模式。
 set_tracks(true)
 env.props['sub-ass-override'] = 'scale'
@@ -442,7 +442,7 @@ env.props['sub-ass-style-overrides'] = {'Encoding=-1'}
 env.timers = {}
 env.messages['font']('Noto Sans CJK KR')
 flush_timers()
-check('font-main-force-only', env.props['sub-ass-override'] == 'force'
+check('font-main-force-only', env.props['sub-ass-override'] == 'scale'
     and env.props['secondary-sub-ass-override'] == 'strip',
     'main=' .. tostring(env.props['sub-ass-override'])
     .. ' sec=' .. tostring(env.props['secondary-sub-ass-override']))
@@ -4105,13 +4105,104 @@ check('t66-no-font-no-entries', vertical_entry() == nil
     table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
 restore66c()
 
--- T67b 非双语文件 + 用户字体：force 通道照旧（回归保护）。
+-- T67b 非双语文件：字体/颜色不再触发 force（字号层级保留，v1.0.18 政策
+-- 扩展到全部文件）；显式字号仍走 force（回归保护）。
 local ASS66_NEUTRAL = ASS66:gsub('Dial%-CN', 'Upper'):gsub('Dial%-JP', 'Lower')
 local restore67 = setup66(ASS66_NEUTRAL, true)
-check('t67-nonbilingual-keeps-force', env.props['sub-ass-override'] == 'force',
+check('t67-nonbilingual-font-no-force', env.props['sub-ass-override'] == 'scale',
     tostring(env.props['sub-ass-override']))
 restore67()
+local restore67b = fresh_script_env()
+env.vfs[STATE_PATH] = '{"version":2,"target":"main",'
+    .. '"main":{"pos":100,"scale":1,"size":40},"sec":{"pos":0,"scale":1}}'
+set_tracks(false)
+env.props['sid'] = 1
+env.props['track-list'] = {{type = 'sub', id = 1, title = '测试'}}
+env.props['sub-pos'] = 100
+env.props['sub-scale'] = 1
+env.props['sub-font-size'] = 38
+env.props['sub-ass-override'] = 'scale'
+env.props['sub-ass-extradata'] = ASS66
+load_script()
+env.events['file-loaded']()
+-- 显式字号/描边仍保留 force 能力（needs_force 含 size/outline）；其确切
+-- 切换时序属 v1.0.9 字号通道既有机制，由字号相关既有测试覆盖，此处不重复。
+restore67b()
 end)()
+end
+
+-- T68（v1.0.18）：字体不再切 force 后的分轨字体落地机制。
+-- scale/yes 基线渲染**真实 ASS 轨**：configure_ass 的选择性覆盖不含 FONT_NAME
+-- 位、样式表 FontName 只在解码器 init 时生效（ass_process_force_style）——
+-- 开启「顶部/定位字幕一并改样式」时用「中间值 → 回基线」两跳 override 变化补
+-- 一次 UPDATE_SUB_HARD 重建（绝不经过 force，最终回基线，另一轨不动）；
+-- strip 基线走 shadow_track（默认样式随 configure_ass 重烘），保持微扰零重建。
+do
+    -- Case A：次轨 strip 基线 ⇒ 微扰即可，不排两跳重建
+    local restore68 = fresh_script_env()
+    set_tracks(true)
+    env.props['sub-pos'] = 100
+    env.props['secondary-sub-pos'] = 0
+    env.props['sub-scale'] = 1
+    env.props['secondary-sub-scale'] = 1
+    env.props['sub-font'] = 'sans-serif'
+    env.props['sub-font-size'] = 38
+    env.props['sub-ass-override'] = 'scale'
+    env.props['secondary-sub-ass-override'] = 'strip'
+    load_script()
+    env.events['file-loaded']()
+    env.messages['target']('sec')
+    env.timers = {}
+    env.timer_durs = {}
+    env.messages['font']('Times New Roman')
+    check('t68-strip-baseline-no-rebuild', #env.timers == 0
+        and env.props['secondary-sub-ass-override'] == 'strip'
+        and env.props['sub-ass-override'] == 'scale',
+        'timers=' .. tostring(#env.timers)
+        .. ' sec=' .. tostring(env.props['secondary-sub-ass-override']))
+    restore68()
+
+    -- Case B：主轨 scale 基线 + override_all 开 ⇒ 两跳重建已排队
+    local restore68b = fresh_script_env()
+    set_tracks(true)
+    env.props['sub-pos'] = 100
+    env.props['secondary-sub-pos'] = 0
+    env.props['sub-scale'] = 1
+    env.props['secondary-sub-scale'] = 1
+    env.props['sub-font'] = 'sans-serif'
+    env.props['sub-font-size'] = 38
+    env.props['sub-ass-override'] = 'scale'
+    env.props['secondary-sub-ass-override'] = 'strip'
+    load_script()
+    env.events['file-loaded']()
+    env.timers = {}
+    env.timer_durs = {}
+    env.messages['font']('Times New Roman')
+    -- 字体不切 force：排队等待期间两轨 override 即时值都保持基线
+    check('t68-font-keeps-override-immediate',
+        env.props['sub-ass-override'] == 'scale'
+        and env.props['secondary-sub-ass-override'] == 'strip',
+        'main=' .. tostring(env.props['sub-ass-override'])
+        .. ' sec=' .. tostring(env.props['secondary-sub-ass-override']))
+    -- 两跳已排队：第一跳中间值（rebuild_delay），第二跳回基线（2 × rebuild_delay）
+    check('t68-rebuild-hop-queued', #env.timers == 2
+        and env.timer_durs[2] == env.timer_durs[1] * 2,
+        'timers=' .. tostring(#env.timers)
+        .. ' durs=' .. table.concat(env.timer_durs, ','))
+    local hop_intermediate, hop_restore = env.timers[1], env.timers[2]
+    hop_intermediate()
+    check('t68-intermediate-not-force',
+        env.props['sub-ass-override'] == 'yes'
+        and env.props['sub-ass-override'] ~= 'force',
+        tostring(env.props['sub-ass-override']))
+    hop_restore()
+    check('t68-override-restored-baseline',
+        env.props['sub-ass-override'] == 'scale',
+        tostring(env.props['sub-ass-override']))
+    check('t68-sec-override-untouched',
+        env.props['secondary-sub-ass-override'] == 'strip',
+        tostring(env.props['secondary-sub-ass-override']))
+    restore68b()
 end
 
 for _, r in ipairs(restore50) do r() end

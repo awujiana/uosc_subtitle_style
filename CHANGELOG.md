@@ -20,14 +20,14 @@
 
 ### 修复
 
-- **选字体后双语两行字号被压成一样大（force 渲染压平）**：字体 / 颜色通道的历史设计是「普通对白走 force + sub-font」，用户选过字体（`font=…`）或颜色 / 描边后 `sub-ass-override` 切到 force——force 用 `sub-font-size` 统一渲染所有非 `\pos` 对白，样式表的 `Dial-CN=78` / `Dial-JP=52` 字号层级全部作废，中英 / 中日两行必然同字号，彩色样式也被统一配色（用户实机报障实证）。现双语文件（`bilingual_preserve`）禁用 force：`wants_force()` 短路，`sub-ass-override` 回到基线 `scale`，字体 / 颜色改走 v1.0.18 已有的样式表定向覆盖（`中文Style.FontName` + `@` 保向），字号层级立即恢复。非双语文件的 force 行为不变（T67b 回归保护）。**边界（用户确认）**：双语文件上内联 `\1c` 逐词彩色（强调词 / 歌词）保留原色——歌词不是对白对话字幕，样式表覆盖不了内联标签；样式级彩色（Style 表 `PrimaryColour`）仍被黑白预设替换。
+- **选字体后双语两行字号被压成一样大（force 渲染压平）**：字体 / 颜色通道的历史设计是「普通对白走 force + sub-font」，用户选过字体（`font=…`）或颜色 / 描边后 `sub-ass-override` 切到 force——force 用 `sub-font-size` 统一渲染所有非 `\pos` 对白，样式表的 `Dial-CN=78` / `Dial-JP=52` 字号层级全部作废，中英 / 中日两行必然同字号，彩色样式也被统一配色（用户实机报障实证）。现 **force 触发条件收紧到显式字号 / 描边**（`needs_force` 只认 `size` / `outline`），**全部文件**（双语与非双语）选字体 / 颜色都不再切 force：字体走样式表 `FontName`（中文定向 + `@` 保向）、颜色走样式表 `PrimaryColour` / `OutlineColour`——彩色字幕替换为黑白的同时字号层级保留，本来就是黑白的字幕不动（用户确认的政策）。双语文件额外由 `bilingual_preserve` 短路兜底。**边界（用户确认）**：内联 `\1c` 逐词彩色（强调词 / 歌词）保留原色——歌词不是对白对话字幕，样式表覆盖不了内联标签。字体不再切 force 后：strip 基线（shadow_track 默认样式随 `configure_ass` 重烘）与 force 基线（选择性覆盖含 FONT_NAME 位）保持既有 show-text 微扰零重建落地；scale/yes 基线渲染真实 ASS 轨、选择性覆盖不含 FONT_NAME 位且样式表 `FontName` 仅在解码器 init 时写入，故开启「顶部/定位字幕一并改样式」时字体改动由「中间值 → 回基线」两跳 override 变化补一次轻量重建落地（`schedule_font_rebuild`：全程不经过 force、另一轨不动、定时器持引用防 mpv GC 停摆）。探针 / E2E 同步修正：分轨字体测试字体改为系统自带的 Times New Roman，E2E 从整合包复制 `fonts/` 到仓库测试环境——原 `Noto Serif CJK SC` 只随整合包分发，独立环境解析不到作者字体时 libass 会把主带回落到渲染器默认字体（= 当前 sub-font），任何一次样式表重建都会让主带像素跟着走，`font-per-track-main-unchanged` 判据失效（真机实测 2704 → 2450）。
 - **选字体后竖排字幕变横排**：ASS 竖排靠字体名 `@` 前缀（Aegisub 中 `@` 开头的字体，字形旋转 90°），旧版选字体写全局 `FontName=` 会把 OP/ED 两侧竖排职员表压成横排。现逐 Style 处理：每个 `@` 开头的样式定向写回 `样式.FontName=@新字体` 保向，非竖排的中文主对白 Style 写不带 `@` 的定向覆盖，不再产生全局 `FontName=`；中文主对白本身是 `@` 字体时同样保前缀。
 - 语言 Style 识别补上 `Dial-CN` / `Dial-JP` / `Dial-EN` 这类带分隔符的后缀；双轨语言识别新增英语，中文 + 英文双轨同样中文在上、英文置底并保留英文原生缩放。
 - 定向 `Style.MarginV` / `Style.Fontsize` / `Style.FontName` 纳入托管列表：每轮先删除上一轮的完整键名再重写，切轨后即使新 ASS 头没有同名 Style 也不残留；`end-file` 清理只删本脚本记录的键，用户 / 其它脚本的同名覆盖保留。
 
 ### 验证
 
-- 新增 **T64 / T65 / T66** 共 29 条单测，覆盖真实片源的 78/52 样式、英文、三行顺序、日文限字号、字体作用域、竖排 `@` 保向、OP/Top 排除、手动让位、换片清场、关闭开关、中性 Style 与超高布局回退；单测 466 → **495 条全绿**。
+- 新增 **T64 / T65 / T66** 共 29 条单测，覆盖真实片源的 78/52 样式、英文、三行顺序、日文限字号、字体作用域、竖排 `@` 保向、OP/Top 排除、手动让位、换片清场、关闭开关、中性 Style 与超高布局回退；单测 466 → **502 条全绿**（含 T67b force 收紧回归与 T68 分轨字体落地契约 6 条：strip 基线零重建、scale 基线两跳重建均不经过 force）。
 - 新增 `tools/sub-style-probe-bilingual-layout.lua` 与 E2E **5o**（两轮）：layout 轮无预置状态、重载对照，真实 mpv 帧差分检查覆盖项、两条分离字幕带、中文在上、日文贴底与日文字号缩小；font 轮预置用户字体，断言竖排保向（`Vert-CN.FontName=@…`）、中文定向字体无 `@`、无全局 `FontName=`。⚠ 真机实证：按 Style 的 `Fontsize` 只在字幕解码器 init 时生效，会话中途改写列表只对 `MarginV` / `FontName` 生效，故布局像素判据必须走重载轮（详见架构文档 §26）。完整独立仓库 E2E **343 条 PASS / 0 FAIL**（无 `uosc_staff_credits`，职员表 7 条按约定跳过）。
 - 在用户提供的在线《Fool Night 02》390s 附近同一句实测：实际写入 `Dial-CN.MarginV=78` / `Dial-JP.MarginV=10`，截图确认中文在上、日文在下且不重叠；该句日文 52 已小于 78×0.8，因此不写 `Fontsize`。
 

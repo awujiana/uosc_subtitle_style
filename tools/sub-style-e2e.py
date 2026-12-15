@@ -171,6 +171,21 @@ def main():
     else:
         print('uosc: 未找到 %s —— 字体选择器三项将 SKIP' % uosc_main)
 
+    # 冒烟 fixtures 的作者字体（Noto Sans/Serif CJK SC）只随整合包 fonts/ 分发；
+    # 独立仓库测试环境解析不到它们时，libass 会把作者字体回落到渲染器默认字体
+    # （= 当前 sub-font），任何一次样式表重建（如 toggle-all 清列表）都会让主带
+    # 跟着 sub-font 走，font-per-track-main-unchanged 的「主带像素不变」判据就
+    # 失效了（真机实测 2704 → 2450）。从 mpv 目录的 portable_config 复制字体到
+    # <仓库>/fonts/（mpv 的 ~~fonts），与 scripts/uosc/ 副本同策略：.gitignore
+    # 已排除、后续 E2E 直接复用、不随源码分发。
+    prod_fonts = os.path.join(MPV_DIR, 'portable_config', 'fonts')
+    repo_fonts_dir = os.path.join(PORTABLE, 'fonts')
+    if not os.path.exists(os.path.join(repo_fonts_dir, 'NotoSansCJK-Bold.ttc')) \
+            and os.path.exists(os.path.join(prod_fonts, 'NotoSansCJK-Bold.ttc')):
+        shutil.copytree(prod_fonts, repo_fonts_dir, dirs_exist_ok=True)
+        print('fonts: %s → %s（测试副本，.gitignore 已排除，后续复用）'
+              % (prod_fonts, repo_fonts_dir))
+
     # uosc_staff_credits 是配置整合包里的另一份脚本；独立仓库没有它时，
     # 令 API 探针跳过职员表那 7 条断言（不伪造 PASS，直接不参与期望表）。
     staff_present = os.path.exists(os.path.join(
