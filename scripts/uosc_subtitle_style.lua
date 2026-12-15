@@ -1,5 +1,5 @@
 ---- uosc_subtitle_style.lua —— 内封字幕样式快速切换（uosc 菜单）
--- @version: 1.0.17
+-- @version: 1.0.18
 -- ⚠ 上面这行版本标记由 script-modules/updater.lua 读取，用来判定本地版本：
 --   本地 >= 远端时不更新、绝不降级。改动功能时请同步递增版本号，否则
 --   自更新会认为本地仍是旧版（或误判成同版本反复「已更新」）。
@@ -568,8 +568,12 @@ local in_reset_window = false -- end-file 期间 mpv 会按 reset-on-next-file �
 local layout = nil
 -- v1.0.16：已识别为中日双语。共享的 ASS Fontsize/PlayResY 会把多 style 的
 -- 原始字号层级压平，并吃掉 secondary-sub-scale ⇒ 日语和中文一样大、贴在一起。
--- 双语文件一律保留原生字号层级：双轨交给 mpv 原生 sub-pos/scale，单轨完全不写覆盖。
+-- 双轨交给 mpv 原生 sub-pos/scale；单轨禁止全局 Fontsize/PlayResY 压平，
+-- v1.0.18 起只允许 single_style 对已识别的 CN/EN/JP 主对白 Style 定向覆盖。
 local bilingual_preserve = false
+-- v1.0.18：单轨双语的按 Style 排版。用户手动改位置/缩放后本文件内让位；
+-- 与双轨 layout 分开，避免把布局值误写进 sub-scale。
+local single_style = {released = false, managed_keys = {}, line_gap = 1.3}
 -- 上下黑边贴合（v1.0.7，per-file 覆盖层）：检测到视频内嵌上下黑条时，
 -- {top, bottom, scale, margin_y}；不写状态文件、不跨文件泄漏。
 -- 优先级高于 CN+JP 布局（黑边贴合要求主轨 100 / 次轨 0，天然分列上下）。
@@ -624,6 +628,7 @@ local function adopt_external(prop, track_key, field)
         if math.abs(v - state[track_key][field]) < 0.001 then return end
         state[track_key][field] = v
         layout = nil   -- 用户从外部(r/t 键/其它脚本)改了位置/缩放 ⇒ 关闭本次文件的自动布局
+        single_style.released = true
         disable_barfit()  -- 同理让出黑边贴合，并还原共享的 sub-margin-y
         save_state()
     end
@@ -688,7 +693,7 @@ local function read_track_fields(data, track)
         track.pos_owned = true    -- 状态文件里的位置 = 用户通过本脚本设过的
     end
     if type(data.scale) == 'number' then track.scale = clamp(data.scale, SCALE_MIN, SCALE_MAX) end
-    -- 样式字段缺失（含旧版状态文件）一律按「原样」处理
+    -- 样式字段缺失一律按「原样」处理
     if type(data.font) == 'string' and data.font ~= '' then track.font = data.font end
     if type(data.size) == 'number' then track.size = data.size end
     if type(data.bold) == 'boolean' then track.bold = data.bold end
@@ -714,26 +719,15 @@ local function load_state()
         msg.warn('state file corrupt, ignored: ' .. path)
         return
     end
-    if type(data.main) == 'table' or type(data.sec) == 'table' then
-        -- 新格式：{main={...}, sec={...}, target=, version=}
-        if type(data.main) == 'table' then read_track_fields(data.main, state.main) end
-        if type(data.sec) == 'table' then read_track_fields(data.sec, state.sec) end
-        if data.target == 'sec' then state.target = 'sec' end
-        if type(data.version) ~= 'number' then
-            -- 旧版状态文件：sec.pos 来自脚本硬编码的 100（mpv 对次字幕的默认其实是
-            -- 0=顶部），并非用户意图 ⇒ 放弃归属权，回落到 mpv 当前值
-            local cur = mp.get_property_number('secondary-sub-pos', -1)
-            state.sec.pos = clamp(cur >= 0 and cur or o.sec_pos_default, POS_MIN, POS_MAX)
-            state.sec.pos_owned = false
-            msg.info('legacy state: sec.pos released to mpv value ' .. tostring(state.sec.pos))
-        end
-    else
-        -- 旧版扁平格式迁移：{pos,scale,sec_pos,font,size,bold}
-        read_track_fields(data, state.main)
-        state.sec.pos = clamp(type(data.sec_pos) == 'number' and data.sec_pos or o.pos_default,
-                              POS_MIN, POS_MAX)
-        msg.info('migrated legacy sub-style state file')
+    if type(data.main) ~= 'table' or type(data.sec) ~= 'table'
+        or data.version ~= 2 then
+        -- 无兼容政策（v1.0.18）：只认 version=2 状态文件，旧格式一律忽略重置
+        msg.warn('state file format unsupported, ignored: ' .. path)
+        return
     end
+    if type(data.main) == 'table' then read_track_fields(data.main, state.main) end
+    if type(data.sec) == 'table' then read_track_fields(data.sec, state.sec) end
+    if data.target == 'sec' then state.target = 'sec' end
     -- 目标轨保护：选了次字幕但当前文件没有次字幕轨时退回主字幕
     if state.target == 'sec' and not has_secondary_track() then
         state.target = 'main'
@@ -813,6 +807,7 @@ local function strip_managed(list)
                 for _, k in ipairs(MANAGED_OVERRIDE_KEYS) do
                     if key == k then managed = true; break end
                 end
+                if single_style.managed_keys[key] then managed = true end
             end
             if not managed then kept[#kept + 1] = entry end
         end
@@ -840,6 +835,13 @@ end
 
 -- 某轨是否应当启用 force：该轨有字体/字号样式，且（它是目标轨 或 与目标轨样式相同）
 local function wants_force(t)
+    -- v1.0.18：双语文件禁用 force —— force 用 sub-font-size 统一渲染对白，
+    -- 会把样式表的 CN/JP 字号层级压平、彩色样式被统一配色（用户实机报障实证：
+    -- font=Noto 状态下 force 开启，Dial-CN=78 与 Dial-JP=52 渲染成同字号）。
+    -- 字体/颜色改走样式表定向覆盖（per-style FontName / PrimaryColour）。
+    -- 内联 \1c 强调词/歌词因此保留原色：歌词不是对白对话字幕，样式表
+    -- 覆盖不了内联标签，用户确认接受（2026-12-15）。
+    if bilingual_preserve then return false end
     return needs_force(t) and (t == cur() or style_equal(t, cur()))
 end
 
@@ -862,15 +864,43 @@ local function ass_style_info()
     if type(extra) ~= 'string' or extra == '' then return nil end
     local playres_y, default_fs, max_fs
     local styles = {}
+    local columns = nil
     for line in extra:gmatch('[^\r\n]+') do
         local y = line:match('^%s*PlayResY%s*:%s*(%d+%.?%d*)')
         if y then playres_y = tonumber(y) end
+        local format = line:match('^%s*Format%s*:%s*(.*)$')
+        if format and format:lower():find('fontsize', 1, true) then
+            columns = {}
+            local index = 0
+            for field in format:gmatch('[^,]+') do
+                index = index + 1
+                columns[field:lower():gsub('^%s+', ''):gsub('%s+$', '')] = index
+            end
+        end
         if line:match('^%s*Style%s*:') then
             local name, fs = line:match(
                 '^%s*Style%s*:%s*([^,]-),%s*[^,]-,%s*(%d+%.?%d*)')
             local n = fs and tonumber(fs) or nil
+            local alignment, margin_v, fontname
+            if columns then
+                local values = {}
+                local body = line:match('^%s*Style%s*:%s*(.*)$') or ''
+                for value in (body .. ','):gmatch('(.-),') do
+                    values[#values + 1] = value:gsub('^%s+', ''):gsub('%s+$', '')
+                end
+                local a = columns.alignment and values[columns.alignment]
+                local m = columns.marginv and values[columns.marginv]
+                alignment = a and tonumber(a) or nil
+                margin_v = m and tonumber(m) or nil
+                -- v1.0.18：@ 前缀 = 竖排字体（字形旋转 90°），覆盖字体时必须保住
+                fontname = columns.fontname and values[columns.fontname] or nil
+            end
             if n and n > 0 then
-                styles[#styles + 1] = {name = name or '', fontsize = n}
+                styles[#styles + 1] = {
+                    name = name or '', fontsize = n,
+                    alignment = alignment, margin_v = margin_v,
+                    fontname = fontname,
+                }
                 if not max_fs or n > max_fs then max_fs = n end
                 if name and name:lower() == 'default' then default_fs = n end
             end
@@ -887,9 +917,17 @@ end
 -- 中文/日文、CN/JP…）。识别到后就别再用共享 Fontsize 压平它们的字号层级。
 local function ass_style_lang_hint(name)
     local s = tostring(name or ''):lower()
+    if s:find('english', 1, true) or s:find('eng', 1, true)
+        or s:find('英文', 1, true) or s:find('英语', 1, true)
+        or s:find('^en', 1) or s:find('[%-%s_]en$', 1)
+        or s:find('[%-%s_]en[%-%s_]', 1) then
+        return 'en'
+    end
     if s:find('japanese', 1, true) or s:find('jpn', 1, true)
         or s:find('日本語', 1, true) or s:find('日文', 1, true)
-        or s:find('日语', 1, true) or s:find('^jp', 1) then
+        or s:find('日语', 1, true)
+        or s:find('^jp', 1) or s:find('[%-%s_]jp$', 1)
+        or s:find('[%-%s_]jp[%-%s_]', 1) then
         return 'jp'
     end
     if s:find('chinese', 1, true) or s:find('mandarin', 1, true)
@@ -897,7 +935,9 @@ local function ass_style_lang_hint(name)
         or s:find('中文', 1, true) or s:find('汉语', 1, true)
         or s:find('漢語', 1, true) or s:find('简体', 1, true)
         or s:find('簡體', 1, true) or s:find('繁体', 1, true)
-        or s:find('繁體', 1, true) or s:find('^cn', 1) then
+        or s:find('繁體', 1, true)
+        or s:find('^cn', 1) or s:find('[%-%s_]cn$', 1)
+        or s:find('[%-%s_]cn[%-%s_]', 1) then
         return 'cn'
     end
     return nil
@@ -907,12 +947,87 @@ local function ass_single_bilingual()
     if not o.dual_layout or has_secondary_track() then return false end
     local info = ass_style_info()
     if not info or not info.styles or #info.styles < 2 then return false end
-    local cn, jp = false, false
+    local cn, lower = false, false
     for _, s in ipairs(info.styles) do
         local h = ass_style_lang_hint(s.name)
-        if h == 'cn' then cn = true elseif h == 'jp' then jp = true end
+        if h == 'cn' then cn = true elseif h == 'jp' or h == 'en' then lower = true end
     end
-    return cn and jp
+    return cn and lower
+end
+
+-- v1.0.18：单轨双语的主对白 Style 排版。只选底部对齐的 CN/EN/JP Style，
+-- 跳过 Top / OP / ED / IN / Staff / Sign 等非主对白，避免移动歌词和注释。
+
+local function main_dialogue_lang_hint(style_name, alignment)
+    if alignment ~= 1 and alignment ~= 2 and alignment ~= 3 then return nil end
+    local name = tostring(style_name or '')
+    local lower = name:lower()
+    if lower:find('top', 1, true) or lower:find('staff', 1, true)
+        or lower:find('note', 1, true) or lower:find('screen', 1, true)
+        or lower:find('title', 1, true) or lower:find('sign', 1, true)
+        or lower:find('fx', 1, true) or lower:find('ruby', 1, true)
+        or lower:find('comment', 1, true) or lower:find('karaoke', 1, true)
+        or name:find('顶部', 1, true) or name:find('片头', 1, true)
+        or name:find('片尾', 1, true) then return nil end
+    if lower:match('^op[%s%-_]') or lower:match('^ed[%s%-_]')
+        or lower:match('^in[%s%-_]') or lower:match('^op$')
+        or lower:match('^ed$') or lower:match('^in$') then return nil end
+    return ass_style_lang_hint(name)
+end
+
+local function single_language_styles()
+    if not o.dual_layout or has_secondary_track() or track_info() ~= 'ass' then return nil end
+    local info = ass_style_info()
+    if not info then return nil end
+    local by_lang = {}
+    for _, style in ipairs(info.styles) do
+        local lang = main_dialogue_lang_hint(style.name, style.alignment)
+        local candidate = lang and by_lang[lang]
+        if lang and (not candidate or style.fontsize > candidate.fontsize) then
+            by_lang[lang] = style
+        end
+    end
+    if not by_lang.cn or not (by_lang.jp or by_lang.en) then return nil end
+    return by_lang
+end
+
+local function single_language_style_entries()
+    local by_lang = single_language_styles()
+    if not by_lang or single_style.released then return {} end
+    local info = ass_style_info()
+    local cn = by_lang.cn
+    local bottom = by_lang.jp or by_lang.en
+    local scale = o.dual_layout_scale
+    if type(scale) ~= 'number' then scale = 0.8 end
+    scale = clamp(scale, SCALE_MIN, SCALE_MAX)
+    local sizes = {jp = by_lang.jp and math.min(by_lang.jp.fontsize, cn.fontsize * scale) or nil}
+    local margins = {}
+    local entries = {}
+    local bottom_margin = bottom.margin_v or 0
+    local cursor_margin = bottom_margin
+    local previous_size = sizes[bottom == by_lang.jp and 'jp' or 'en'] or bottom.fontsize
+    margins[bottom] = bottom_margin
+    if by_lang.jp and by_lang.en then
+        cursor_margin = math.max(by_lang.en.margin_v or 0,
+            math.ceil(bottom_margin + previous_size * single_style.line_gap))
+        margins[by_lang.en] = cursor_margin
+        previous_size = by_lang.en.fontsize
+    end
+    cursor_margin = math.max(cn.margin_v or 0,
+        math.ceil(cursor_margin + previous_size * single_style.line_gap))
+    -- 极端样式 / 多行盒高放不下时，不把中文 MarginV 写成超过 PlayResY 的值。
+    if info and info.playres_y then
+        local required_from_bottom = cursor_margin + cn.fontsize * single_style.line_gap
+        if required_from_bottom > info.playres_y then return {} end
+    end
+    margins[cn] = cursor_margin
+    for style, margin_v in pairs(margins) do
+        entries[#entries + 1] = string.format('%s.MarginV=%d', style.name, math.ceil(margin_v))
+    end
+    if sizes.jp and math.abs(sizes.jp - by_lang.jp.fontsize) >= 0.005 then
+        entries[#entries + 1] = string.format('%s.Fontsize=%g', by_lang.jp.name, sizes.jp)
+    end
+    return entries
 end
 
 -- v1.0.12：切换内封轨会换掉 sub-ass-extradata（ASS 头），而写进
@@ -1090,6 +1205,8 @@ end
 
 -- 写共享样式通道（font/size/bold + 列表）。target_style 为生效的那套样式
 local function apply_style_channel(target_style)
+    local previous_single_keys = single_style.managed_keys
+    single_style.managed_keys = {}
     if target_style.font or baseline.font then
         mp.set_property_native('sub-font', target_style.font or baseline.font)
     end
@@ -1141,9 +1258,49 @@ local function apply_style_channel(target_style)
     -- 一写一清都由上面的 MANAGED_OVERRIDE_KEYS 统一托管。
     local playres_override = ass_playres_y_override()
     if playres_override then want[#want + 1] = playres_override end
+    -- v1.0.18：单轨双语只改 CN/EN/JP 主对白 Style，不使用全局 Fontsize。
+    -- 先按上一轮的完整键名剔除旧定向项，切轨后即使新头没有同名 Style 也能清掉。
+    local single_entries = single_language_style_entries()
+    for _, entry in ipairs(single_entries) do
+        want[#want + 1] = entry
+        local key = entry:match('^%s*([^=]+)%s*=')
+        if key then single_style.managed_keys[key] = true end
+    end
+    local single_styles = single_language_styles()
     if runtime.override_all then
         if target_style.font then
-            want[#want + 1] = 'FontName=' .. target_style.font
+            -- 字体覆盖统一走 push：竖排(@)样式逐 Style 写回 @ 前缀，避免横竖排混写。
+            local written_keys = {}
+            local function push_font_entry(entry)
+                local key = entry:match('^%s*([^=]+)%s*=')
+                if key and not written_keys[key] then
+                    written_keys[key] = true
+                    want[#want + 1] = entry
+                    single_style.managed_keys[key] = true
+                end
+            end
+            if single_styles then
+                -- 单轨/双轨双语：中文 Style 定向覆盖；中文本身是竖排时保留 @。
+                local cn_font = target_style.font
+                if (single_styles.cn.fontname or ''):sub(1, 1) == '@' then
+                    cn_font = '@' .. cn_font
+                end
+                push_font_entry(string.format('%s.FontName=%s',
+                    single_styles.cn.name, cn_font))
+            else
+                push_font_entry('FontName=' .. target_style.font)
+            end
+            -- v1.0.18：Aegisub 的 @ 前缀字体 = 竖排（字形旋转 90°）。全局
+            -- FontName 会把它们压成横排，故对每个 @ 样式定向写回带 @ 的字体。
+            local font_info = ass_style_info()
+            if font_info then
+                for _, st in ipairs(font_info.styles) do
+                    if (st.fontname or ''):sub(1, 1) == '@' then
+                        push_font_entry(string.format('%s.FontName=@%s',
+                            st.name, target_style.font))
+                    end
+                end
+            end
         end
         local primary = hex_to_ass_color(target_style.color)
         if primary then want[#want + 1] = 'PrimaryColour=' .. primary end
@@ -1156,6 +1313,12 @@ local function apply_style_channel(target_style)
 
     local cur_list = mp.get_property_native('sub-ass-style-overrides') or {}
     local merged = strip_managed(cur_list)
+    for key in pairs(previous_single_keys) do
+        local old_pattern = '^%s*' .. key:gsub('[%-%+%.%{%}%[%]%(%)%^%$%%]', '%%%0') .. '%s*='
+        for index = #merged, 1, -1 do
+            if merged[index]:match(old_pattern) then table.remove(merged, index) end
+        end
+    end
     for _, v in ipairs(want) do merged[#merged + 1] = v end
     if not same_list(cur_list, merged) then
         mp.set_property_native('sub-ass-style-overrides', merged)
@@ -1204,6 +1367,11 @@ end
 local function lang_code_class(code)
     code = tostring(code or ''):lower():gsub('[%s_%-]', '')
     if code == '' then return nil end
+    if code:find('english', 1, true) or code:find('eng', 1, true)
+        or code:find('英文', 1, true) or code:find('英语', 1, true)
+        or code == 'en' then
+        return 'en'
+    end
     -- v1.0.16：内封轨 title 常直接写「简体中文 / 日本語」，以前只认 ISO 码，
     -- 于是双语被当成「未知语言」而完全不布局。
     if code:find('japanese', 1, true) or code:find('jpn', 1, true)
@@ -1252,17 +1420,21 @@ local function compute_layout()
     if sid < 0 or ssid < 0 then return nil end
     local mc = track_lang_class(sub_track_by_id(sid))
     local sc = track_lang_class(sub_track_by_id(ssid))
-    local jp_key
-    if mc == 'cn' and sc == 'jp' then jp_key = 'sec'
-    elseif mc == 'jp' and sc == 'cn' then jp_key = 'main'
+    local lower_key, lower_lang
+    if mc == 'cn' and (sc == 'jp' or sc == 'en') then
+        lower_key, lower_lang = 'sec', sc
+    elseif (mc == 'jp' or mc == 'en') and sc == 'cn' then
+        lower_key, lower_lang = 'main', mc
     else return nil end
-    local cn_key = (jp_key == 'sec') and 'main' or 'sec'
+    local cn_key = (lower_key == 'sec') and 'main' or 'sec'
     -- 双语下共享 ASS 通道会把两轨字号/位置重新绑在一起，必须让位给原生分轨通道。
     bilingual_preserve = true
-    local jp_pos = PUSH_MAX                                          -- 日文轨置底
-    local cn_pos = clamp(jp_pos - o.pos_min_gap, POS_MIN, PUSH_MAX)  -- 中文轨其上，保持避让间距
+    local lower_pos = PUSH_MAX                                       -- 英文/日文轨置底
+    local cn_pos = clamp(lower_pos - o.pos_min_gap, POS_MIN, PUSH_MAX) -- 中文轨其上
     local lay = {}
-    lay[jp_key] = {pos = jp_pos, scale = clamp(o.dual_layout_scale, SCALE_MIN, SCALE_MAX)}
+    local lower_scale = lower_lang == 'jp'
+        and clamp(o.dual_layout_scale, SCALE_MIN, SCALE_MAX) or nil
+    lay[lower_key] = {pos = lower_pos, scale = lower_scale}
     lay[cn_key] = {pos = cn_pos, scale = nil}   -- nil = 不动中文轨缩放
     return lay
 end
@@ -1541,6 +1713,7 @@ end
 
 local function set_pos(v, quiet)
     layout = nil   -- 用户手动设位置 ⇒ 关闭本次文件的 CN+JP 自动布局
+    single_style.released = true
     disable_barfit()  -- 用户手动调位置即让位，黑边贴合不再回写
     cur().pos = clamp(v, POS_MIN, POS_MAX)
     cur().pos_owned = true                       -- 用户显式设定 ⇒ 取得归属权
@@ -1578,6 +1751,7 @@ end
 
 local function set_scale(v, quiet)
     layout = nil   -- 用户手动设缩放 ⇒ 关闭本次文件的 CN+JP 自动布局
+    single_style.released = true
     disable_barfit()  -- 用户手动调缩放即让位，黑边贴合不再回写
     cur().scale = clamp(v, SCALE_MIN, SCALE_MAX)
     -- v1.0.9：内封定位 ASS 的缩放靠 sub-ass-style-overrides/Fontsize 与
@@ -1775,6 +1949,7 @@ end
 
 local function reset_style()
     layout = nil
+    single_style.released = true
     disable_barfit()   -- 恢复默认也要还原 sub-margin-y，别把黑边贴合带到下一个文件
     state.main = new_track(o.pos_default)
     state.sec = new_track(o.sec_pos_default)
@@ -3404,6 +3579,8 @@ mp.register_event('end-file', function()
     if not same_list(cur, kept) then
         mp.set_property_native('sub-ass-style-overrides', kept)
     end
+    single_style.managed_keys = {}
+    single_style.released = false
 end)
 
 -- 启动即应用一次：让 style-overrides 列表在任何字幕轨初始化**之前**就位
@@ -3416,6 +3593,7 @@ mp.register_event('file-loaded', function()
     ass_applied_header = nil
     ass_max_lines = 1
     bilingual_preserve = false
+    single_style.released = false
     -- 自动预设只对彩色字幕生效，不跨文件泄漏：先清除上个文件由「彩色检测」写入的
     -- 样式（auto=true），使新文件从「字幕原样」起；随后 run_inspect 若判定彩色再套用。
     -- 附带好处：清除后内封字幕的像素检测能看到原配色，不被上一处 force+白字干扰而漏检。
@@ -3623,8 +3801,7 @@ end
 publish_api_state = function()
     local ok, json = pcall(utils.format_json, api_snapshot())
     if not ok then return end
-    -- 某些旧版 mpv 不提供 user-data 写入；pcall 兜住，绝不影响主流程。
-    pcall(mp.set_property_native, 'user-data/' .. API_PREFIX .. '/state', json)
+    mp.set_property_native('user-data/' .. API_PREFIX .. '/state', json)
 end
 
 local function api_action_list()

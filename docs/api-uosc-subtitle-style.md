@@ -3,31 +3,9 @@
 > 适用版本：`uosc_subtitle_style.lua` ≥ **1.0.10**，API 版本 `1.0.0`。
 > 面向「别的 mpv 脚本 / 自定义按键 / 外部工具」读取本脚本状态、触发其动作。
 > 架构背景见 [uosc-subtitle-style-architecture.md](uosc-subtitle-style-architecture.md)。
-> v1.0.11 起快照新增 `ass_pos_shift_active` / `ass_y_ratio` / `barfit.y_ratio` /
-> `barfit.anchor_target` / `runtime.{ass_pos_shift,show_report,report_shown}` 与两个白名单动作；
-> v1.0.13 起新增 `internal_tracks`（字段表里已逐项标注）；这些都是**可选附加字段**，
-> 旧调用方无需改动。
->
-> v1.0.13 起左上角 OSD 检测报告**不再**输出「内封字幕轨：共 N 条，已检查 M 条」——
-> 切轨已改为一律重新检测，按轨账本不再参与放行，该文案会让人误以为漏检。
-> 同一份进度信息改由 `state.internal_tracks` 结构化输出；**不新增 message、不改 API 版本**。
->
-> v1.0.14 起「保持原样」的左上角 OSD 报告**默认静音**（conf `show_keep_original=no`）：
-> 套用预设的报告仍照常弹出，与总开关 `show_report` 是「与」关系；快照新增
-> `runtime.show_keep_original` / `runtime.last_report_show`（字段表已标注）。
->
-> v1.0.15 起快照新增 `ass_y_limit`：`ass_y_ratio()` 的**画面边界上限**（conf
-> `ass_pos_shift_max`，默认 `1.06`）。手动下移 / pos 预设 / 黑边贴合反解三条
-> 来源都钳到该值，避免带 `\pos` 的 ASS 对白被推出视频画面；仍是可选附加字段，
-> **不新增 message、不改 API 版本**。
->
-> v1.0.16 起中日双语文件关闭共享 ASS `Fontsize` / `PlayResY` 通道，`ass_y_ratio`
-> 在该类文件上恒为 `1`；对外字段与动作白名单均不变，**API 版本仍为 `1.0.0`**。
->
-> v1.0.17 起左上角报告改走脚本私有 `osd-overlay`（不再 `show-text`、不改
-> `osd-align-*`），带 `\fad(` / `\fade(` 的事件不采样；`runtime.report_shown` /
-> `runtime.last_report_show` 的计数与语义不变，对外字段与白名单均不变，
-> **API 版本仍为 `1.0.0`**。
+> 本文档只描述**当前行为**：无兼容承诺，破坏性变更随脚本版本直接发生，
+> 历史差异见 [CHANGELOG.md](../CHANGELOG.md)。调用方应以
+> `user-data/uosc_subtitle_style/version` 判断能力是否可用。
 
 ## 1. 设计边界
 
@@ -37,7 +15,7 @@
 | API 版本 | `1.0.0`（独立于脚本版本；只读字段增加不升版本，字段语义/删除才升 MINOR/MAJOR） |
 | 传输 | mpv `script-message` + `user-data` 属性；**不依赖 uosc**，无 uosc 时全部可用 |
 | 方向 | ① 主动订阅（状态广播）② 请求-响应（查询）③ 白名单动作转发 |
-| 兼容性 | 纯附加；所有 v1.0.9 及更早的 `script-message` 入口**原样保留**，参数与副作用不变 |
+| 兼容性 | **无兼容承诺**（v1.0.18 起）：字段 / 动作 / 消息格式可能随任意脚本版本删除或修改，不保证旧调用方可用；菜单与快捷键使用的 `script-message` 入口是脚本功能本体，不属于对外兼容面 |
 | 失败策略 | 任何参数校验失败/编码失败只写日志或回 `ok=false`，**不抛错、不影响字幕主流程** |
 
 API 只提供**只读状态快照**和对既有入口的**白名单转发**，不新增任何字幕属性写入路径，
@@ -259,9 +237,12 @@ F9 script-message-to uosc_subtitle_style api my_script k1 get-state
 | 真机 E2E | `tools/sub-style-probe-bounds.lua` + 第 5m 组（v1.0.15） | 带 / 不带内嵌黑边两夹具，连续下移到 pos 150 仍须「像素数 ≥ 基线 75% + 盒高不缩水 + `y1 <= h-1`」，并读回 `state.ass_y_limit=1.06` |
 | 语法/配置 | `lua-syntax-check.lua` / `sub-style-conf-verify.py` | 全量 Lua 语法、conf 键集合对齐 |
 
-## 7. 版本与兼容承诺
+## 7. 版本与兼容政策
 
-- API 版本 `1.0.0` 起：§3 已列出的字段**只增不删**；新增可选字段不升 MINOR。
-- 删除字段、改变字段类型/单位、改变 `error` 值语义 → 升 MINOR；改变调用格式或回复消息名 → 升 MAJOR。
+- **无兼容承诺**（v1.0.18 起）：§3 字段、§5 动作白名单、消息格式都可能随任意脚本
+  版本**删除、改名或改变语义**；不设「只增不删」约定，不为旧调用方保留别名或兜底。
+  调用方唯一可靠的判据是 `user-data/uosc_subtitle_style/version`：不匹配即按不可用处理。
+- `script-message` 入口（`pos` / `scale` / `font` …）是**菜单与快捷键的内部接口**，
+  跟随脚本版本自由演化；文档只为它们留了「参数表」，不构成稳定性承诺。
 - 脚本自身版本号（`-- @version:`）与 API 版本**相互独立**：脚本任何功能改动都必须按
   `script-modules/updater.lua` 的规范递增 `@version`，否则自更新器会误判本地版本。

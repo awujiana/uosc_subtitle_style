@@ -90,21 +90,22 @@ def _s(eid, v):
     return _el(eid, v.encode('utf-8') if isinstance(v, str) else v)
 
 
-def _block_group(track_no, text, read_order=None, duration_ms=60000):
+def _block_group(track_no, text, read_order=None, duration_ms=60000,
+                 style='Default'):
     """Matroska BlockGroup：Block + BlockDuration（TimecodeScale=1ms）。"""
     if read_order is None:
         payload = text                       # 视频帧：原始 JPEG 字节
     else:
         # S_TEXT/ASS 块格式：ReadOrder,Layer,Style,Actor,MarginL,MarginR,
         #                    MarginV,Effect,Text
-        payload = ('%d,0,Default,,0,0,0,,%s' % (read_order, text)).encode('utf-8')
+        payload = ('%d,0,%s,,0,0,0,,%s' % (read_order, style, text)).encode('utf-8')
     block = bytes([0x80 | track_no]) + struct.pack('>h', 0) + b'\x00' + payload
     return _el('A0', _el('A1', block) + _u('9B', duration_ms))
 
 
 def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
           frame_color=(110, 110, 110), styles=(), extra_subs=(),
-          lang=None):
+          lang=None, event_styles=None, playres_y=None):
     """写出 MKV，返回 path。bars>0 表示上下各留这么多像素的纯黑条。
 
     v1.0.12 把夹具从「单内封 ASS 轨」拓展成可组合的多场景夹具：
@@ -149,7 +150,7 @@ def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
             head += line + '\n'
         return head
 
-    ass_header = make_header(HEIGHT, fontsize, styles)
+    ass_header = make_header(playres_y or HEIGHT, fontsize, styles)
     video_track = b''.join([
         _u('D7', 1),                   # TrackNumber
         _u('73C5', 2),                 # TrackUID
@@ -201,7 +202,8 @@ def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
 
     blocks = [_block_group(1, buf.getvalue())]
     for i, text in enumerate(events):
-        blocks.append(_block_group(2, text, read_order=i))
+        style = event_styles[i] if event_styles and i < len(event_styles) else 'Default'
+        blocks.append(_block_group(2, text, read_order=i, style=style))
     for j, spec in enumerate(extra_subs):
         for i, text in enumerate(spec.get('events') or ()):
             blocks.append(_block_group(3 + j, text, read_order=i))

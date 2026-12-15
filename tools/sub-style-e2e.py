@@ -106,6 +106,7 @@ PROBE_SHIFT = os.path.join(PORTABLE, 'tools', 'sub-style-probe-shift.lua')
 PROBE_TRACKS = os.path.join(PORTABLE, 'tools', 'sub-style-probe-tracks.lua')
 PROBE_REINSPECT = os.path.join(PORTABLE, 'tools', 'sub-style-probe-reinspect.lua')
 PROBE_BOUNDS = os.path.join(PORTABLE, 'tools', 'sub-style-probe-bounds.lua')
+PROBE_BILINGUAL_LAYOUT = os.path.join(PORTABLE, 'tools', 'sub-style-probe-bilingual-layout.lua')
 STATE_FILE = os.path.join(PORTABLE, 'uosc-subtitle-style-state.json')
 PRESET_FILE = os.path.join(PORTABLE, 'uosc-subtitle-style-preset.json')
 FONT_CACHE = os.path.join(PORTABLE, 'uosc-subtitle-style-fonts.json')
@@ -1225,6 +1226,87 @@ def main():
         es, ig = lua_errors(btext)
         check('bnd-%s-no-lua-errors' % kind, len(es) == 0,
               '; '.join(es[:2]) + (' | 已忽略第三方插件报错 %d 行' % ig if ig else ''))
+
+    # ---- 5o. v1.0.18：单轨中日双语按 Style 分离 / 缩小 + 竖排(@)字体保向 ----
+    cn_style = ('Style: Dial-CN,Arial,78,&H00FFFFFF,&H000000FF,&H00000000,'
+                '&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,23,23,50,1')
+    jp_style = ('Style: Dial-JP,Arial,80,&H00FFFFFF,&H000000FF,&H00000000,'
+                '&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,30,30,10,1')
+    # Aegisub 的 @ 前缀 = 竖排字体（字形旋转 90°）。用户报障：全局 FontName
+    # 会把 OP/ED 两侧竖排职员表压成横排。此 Style 不参与上下分离（Alignment=4）。
+    vert_style = ('Style: Vert-CN,@Arial,44,&H00FFFFFF,&H000000FF,&H00000000,'
+                  '&H00000000,0,0,0,0,100,100,0,0,1,2,0,4,10,10,40,1')
+    bl_fixture = os.path.join(workdir, 'bilingual-style-layout.mkv')
+    mkvmod.build(
+        bl_fixture, bars=0, playres_y=1080,
+        events=('中文对白测试', '日本語の対白テスト', '竖排职员表テスト'),
+        event_styles=('Dial-CN', 'Dial-JP', 'Vert-CN'),
+        styles=(cn_style, jp_style, vert_style),
+    )
+    check('bl-fixture-built', os.path.getsize(bl_fixture) > 1024,
+          '%d bytes' % os.path.getsize(bl_fixture))
+    for p in (STATE_FILE, PRESET_FILE):
+        if os.path.exists(p):
+            os.remove(p)
+    bl_log = os.path.join(workdir, 'bilingual-layout-log.txt')
+    bl_cmd = [
+        MPV, '--script=' + PROBE_BILINGUAL_LAYOUT,
+        '--vo=gpu', '--ao=null', '--pause=yes',
+        '--image-display-duration=inf',
+        '--watch-later-dir=' + watch_dir,
+        '--save-position-on-quit=no', '--no-resume-playback',
+        '--script-opts=uosc_subtitle_style-show_report=no,uosc_subtitle_style-letterbox_fit=no',
+        '--msg-level=all=info', bl_fixture,
+    ]
+
+    def run_bl(tag, mode_env, log_name, expected, env_extra=None):
+        log_path = os.path.join(workdir, log_name)
+        run_env = dict(env)
+        if env_extra:
+            run_env.update(env_extra)
+        print('RUN(%s): MODE=%s' % (tag, mode_env or 'layout'))
+        proc = run_mpv(bl_cmd, env=run_env,
+                       stdout=open(log_path, 'w'), stderr=subprocess.STDOUT,
+                       timeout=240)
+        print('mpv(%s) exit=%d' % (tag, proc.returncode))
+        text = open(log_path, encoding='utf-8', errors='replace').read()
+        results = probe_of(text)
+        for name in expected:
+            if name not in results:
+                check('bl-%s-%s' % (tag, name), False, 'missing in log')
+            else:
+                check('bl-%s-%s' % (tag, name), results[name][0] == 'PASS',
+                      results[name][1][:180])
+        summary = re.search(r'PROBE SUMMARY pass=(\d+) fail=(\d+)', text)
+        check('bl-%s-summary-all-ok' % tag,
+              bool(summary) and summary.group(2) == '0',
+              summary.group(0) if summary else 'not found')
+        errs, ignored = lua_errors(text)
+        check('bl-%s-no-lua-errors' % tag, len(errs) == 0,
+              '; '.join(errs[:2]) + (' | 已忽略第三方插件报错 %d 行' % ignored
+                                    if ignored else ''))
+
+    # 轮次一（layout，无预置状态）：重载对照像素判据。按 Style 的 Fontsize
+    # 只在解码器 init 时生效（exp-fontsize 实验），必须在干净状态下重载。
+    run_bl('layout', None, 'bilingual-layout-log.txt', (
+        'bl-cn-margin-override', 'bl-jp-margin-override',
+        'bl-jp-fontsize-override', 'bl-no-global-fontsize',
+        'bl-no-global-playres', 'bl-original-two-language-lines-visible',
+        'bl-arranged-two-separated-bands', 'bl-chinese-above-japanese',
+        'bl-japanese-remains-bottom', 'bl-japanese-shrinks',
+    ))
+    # 轮次二（font，预置用户字体）：竖排(@)字体保向与全局 FontName 缺席。
+    # 脚本应写 Dial-CN.FontName（中文）与 Vert-CN.FontName=@…（竖排保向）。
+    with open(STATE_FILE, 'w', encoding='utf-8') as fh:
+        fh.write('{"version":2,"target":"main",'
+                 '"main":{"pos":100,"scale":1,"font":"Noto Sans CJK SC"},'
+                 '"sec":{"pos":0,"scale":1}}')
+    run_bl('font', 'font', 'bilingual-font-log.txt', (
+        'bl-vertical-font-kept', 'bl-cn-font-plain', 'bl-no-global-fontname',
+    ), env_extra={'SUBSTYLE_BL_MODE': 'font'})
+    for p in (STATE_FILE, PRESET_FILE):
+        if os.path.exists(p):
+            os.remove(p)
 
     # ---- 6. 清理测试产物 ----
     for p in (STATE_FILE, PRESET_FILE, FONT_CACHE):

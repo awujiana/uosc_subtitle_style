@@ -607,23 +607,30 @@ check('state-restored-target-main-force', env.props['sub-ass-override'] == 'forc
 check('state-restored-sec-baseline', env.props['secondary-sub-ass-override'] == 'strip',
     tostring(env.props['secondary-sub-ass-override']))
 
--- T12 旧版扁平格式迁移
+-- T12（v1.0.18 移除）：旧版扁平格式迁移已随「无兼容政策」删除，
+-- 状态文件只认 version=2；旧格式走 corrupt 分支被忽略（T11b 覆盖）。
+
+-- T11b 状态文件格式不支持时忽略并重置（无兼容政策）
 local restore3 = fresh_script_env()
 set_tracks(true)
 env.props['secondary-sub-pos'] = 5      -- 模拟 mpv 配置里的次字幕位置
 env.vfs[STATE_PATH] = '{"pos":30,"scale":1.25,"sec_pos":0,"font":"Noto Sans CJK SC","size":40,"bold":true}'
 load_script()
 env.events['file-loaded']()
-check('legacy-main-pos', env.props['sub-pos'] == 30, tostring(env.props['sub-pos']))
-check('legacy-main-scale', env.props['sub-scale'] == 1.25)
--- 旧版状态里的 sec_pos（脚本硬编码默认值）不得覆盖 mpv 的配置值
-check('legacy-sec-pos-released', env.props['secondary-sub-pos'] == 5,
+-- 旧格式不再迁移：不读取任何旧字段，回落脚本基线 / mpv 当前值
+check('legacy-ignored-main-pos', env.props['sub-pos'] == nil,
+    tostring(env.props['sub-pos']))
+check('legacy-ignored-main-scale', env.props['sub-scale'] == 1,
+    tostring(env.props['sub-scale']))
+check('legacy-ignored-secondary-pos', env.props['secondary-sub-pos'] == 5,
     tostring(env.props['secondary-sub-pos']))
-check('legacy-main-font', env.props['sub-font'] == 'Noto Sans CJK SC')
-check('legacy-main-size', env.props['sub-font-size'] == 40)
-check('legacy-main-bold', env.props['sub-bold'] == 'yes')
+check('legacy-ignored-font', env.props['sub-font'] == nil,
+    tostring(env.props['sub-font']))
+check('legacy-ignored-size', env.props['sub-font-size'] == 38,
+    tostring(env.props['sub-font-size']))
 flush_timers()
-check('legacy-main-force', env.props['sub-ass-override'] == 'force')
+check('legacy-ignored-override', env.props['sub-ass-override'] == 'scale',
+    tostring(env.props['sub-ass-override']))
 
 -- T13 reset 清空两轨并回到主目标
 env.messages['target']('sec')
@@ -3772,6 +3779,338 @@ end
 check('t63-fad-fallback-samples', env.props['sub-color'] == '#FFFFFF',
     tostring(env.props['sub-color']))
 restore63()
+end)()
+end
+
+--------------------------------------------------------------------
+-- T64 单轨中日双语按 Style 排版（v1.0.18）：
+--   片源实例（Fool Night 02）：Dial-CN 78/MarginV50、Dial-JP 52/MarginV10，
+--   两行盒底间距不足导致重叠。只能定向覆盖底部对白 Style，不能写全局
+--   Fontsize/PlayResY，也不能动 Dial-CN-Top / OP / Sign 等非主对白样式。
+--------------------------------------------------------------------
+do
+(function()
+local STYLE_FORMAT = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding'
+local function style_line(name, size, alignment, margin_v)
+    return string.format(
+        'Style: %s,TestFont,%s,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,%d,10,10,%d,1',
+        name, size, alignment, margin_v)
+end
+local ASS64 = table.concat({
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080',
+    '', '[V4+ Styles]', STYLE_FORMAT,
+    style_line('Default', 48, 2, 10),
+    style_line('Dial-CN', 78, 2, 50),
+    style_line('Dial-JP', 52, 2, 10),
+    style_line('Dial-CN-Top', 78, 8, 40),
+    style_line('OP-CN', 55, 2, 10),
+    style_line('OP-JP', 55, 8, 10),
+    style_line('Sign-JP', 60, 2, 20),
+    style_line('Vert-ED', 44, 4, 40),
+    '',
+}, '\n')
+
+local function override64(style_name, param)
+    local prefix = (param == '') and (style_name .. '=')
+        or (style_name .. '.' .. param .. '=')
+    for _, entry in ipairs(env.props['sub-ass-style-overrides'] or {}) do
+        if entry:sub(1, #prefix) == prefix then
+            local value = entry:sub(#prefix + 1)
+            return tonumber(value) or value
+        end
+    end
+    return nil
+end
+
+local function setup64(header, options, state)
+    local restore = fresh_script_env()
+    if state then
+        env.vfs[STATE_PATH] = '{"version":2,"target":"main",'
+            .. '"main":{"pos":100,"scale":1,"font":"Noto Sans CJK SC"},'
+            .. '"sec":{"pos":0,"scale":1}}'
+    end
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['track-list'] = {{type = 'sub', id = 1, title = '简日双语'}}
+    env.props['sub-pos'] = 100
+    env.props['sub-scale'] = 1
+    env.props['sub-font-size'] = 38
+    env.props['sub-ass-override'] = 'scale'
+    env.props['sub-ass-extradata'] = header or ASS64
+    env.props['sub-ass-style-overrides'] = {'Encoding=-1'}
+    for key, value in pairs(options or {}) do env.opt_overrides[key] = value end
+    load_script()
+    env.events['file-loaded']()
+    return restore
+end
+
+local restore64 = setup64(ASS64, nil, {
+    version = 2, target = 'main',
+    main = {pos = 100, scale = 1, font = 'Noto Sans CJK SC'},
+    sec = {pos = 0, scale = 1},
+})
+-- JP=52 已小于 CN=78×0.8=62.4，不再缩小；CN 盒底抬到 JP 盒高之上。
+local want_cn_margin = math.ceil(10 + 52 * 1.3)
+check('t64-cn-margin-above-jp',
+    override64('Dial-CN', 'MarginV') ~= nil
+    and math.abs(override64('Dial-CN', 'MarginV') - want_cn_margin) < 0.01,
+    tostring(override64('Dial-CN', 'MarginV')))
+check('t64-jp-bottom-margin', override64('Dial-JP', 'MarginV') == 10,
+    tostring(override64('Dial-JP', 'MarginV')))
+check('t64-jp-native-size-preserved', override64('Dial-JP', 'Fontsize') == nil,
+    tostring(override64('Dial-JP', 'Fontsize')))
+check('t64-no-global-fontsize', override64('Fontsize', '') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+check('t64-no-global-playres', override64('PlayResY', '') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+check('t64-top-and-op-untouched',
+    override64('Dial-CN-Top', 'MarginV') == nil
+    and override64('OP-CN', 'MarginV') == nil
+    and override64('OP-JP', 'MarginV') == nil
+    and override64('Sign-JP', 'MarginV') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+check('t64-user-override-kept',
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','):find('Encoding=-1', 1, true) ~= nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+check('t64-font-only-cn-not-global-or-jp',
+    override64('FontName', '') == nil
+    and override64('Dial-CN', 'FontName') == 'Noto Sans CJK SC'
+    and override64('Dial-JP', 'FontName') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+
+-- 用户手动调位置后让出自动布局，删除本脚本的定向 MarginV。
+env.messages['pos']('75')
+check('t64-manual-pos-releases-layout',
+    override64('Dial-CN', 'MarginV') == nil
+    and override64('Dial-JP', 'MarginV') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+-- 新文件重新允许自动布局。
+env.events['file-loaded']()
+check('t64-file-loaded-restores-layout', override64('Dial-CN', 'MarginV') ~= nil,
+    tostring(override64('Dial-CN', 'MarginV')))
+env.events['end-file']()
+check('t64-end-file-clears-style-overrides',
+    override64('Dial-CN', 'MarginV') == nil
+    and override64('Dial-JP', 'MarginV') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+restore64()
+
+-- JP 原字号大于 CN×0.8 时才缩小，且 MarginV 按缩小后的盒高计算。
+local ASS64_LARGE_JP = ASS64:gsub('(Style: Dial%-JP,TestFont,)52', '%180')
+local restore64b = setup64(ASS64_LARGE_JP)
+check('t64-jp-size-capped-by-ratio',
+    override64('Dial-JP', 'Fontsize') ~= nil
+    and math.abs(override64('Dial-JP', 'Fontsize') - 62.4) < 0.01,
+    tostring(override64('Dial-JP', 'Fontsize')))
+check('t64-cn-margin-uses-scaled-jp',
+    math.abs(override64('Dial-CN', 'MarginV') - math.ceil(10 + 62.4 * 1.3)) < 0.01,
+    tostring(override64('Dial-CN', 'MarginV')))
+restore64b()
+
+-- 总开关关闭或无法识别语言 Style 时不写任何定向覆盖。
+local restore64c = setup64(ASS64, {dual_layout = false})
+check('t64-disabled-no-style-overrides', override64('Dial-CN', 'MarginV') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+restore64c()
+local ASS64_NEUTRAL = ASS64:gsub('Dial%-CN', 'Upper'):gsub('Dial%-JP', 'Lower')
+local restore64d = setup64(ASS64_NEUTRAL)
+check('t64-neutral-styles-untouched', override64('Upper', 'MarginV') == nil
+    and override64('Lower', 'MarginV') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+restore64d()
+end)()
+end
+
+--------------------------------------------------------------------
+-- T65 英语纳入下层（v1.0.18）：中文在上，英文/日文在下；
+--   同时存在时按「日文最下、英文居中、中文最上」堆叠，只有日文限字号。
+--------------------------------------------------------------------
+do
+(function()
+local function style65(name, size, margin_v)
+    return string.format(
+        'Style: %s,TestFont,%s,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,%d,1',
+        name, size, margin_v)
+end
+local FORMAT65 = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding'
+local ASS65 = table.concat({
+    '[Script Info]', 'PlayResX: 1920', 'PlayResY: 1080', '',
+    '[V4+ Styles]', FORMAT65,
+    style65('Default', 48, 10), style65('Dial-CN', 78, 50),
+    style65('Dial-EN', 58, 20), style65('Dial-JP', 52, 10), '',
+}, '\n')
+
+local function value65(style_name, param)
+    local prefix = style_name .. '.' .. param .. '='
+    for _, entry in ipairs(env.props['sub-ass-style-overrides'] or {}) do
+        if entry:sub(1, #prefix) == prefix then return tonumber(entry:sub(#prefix + 1)) end
+    end
+    return nil
+end
+
+local function setup65(header, has_secondary, languages)
+    local restore = fresh_script_env()
+    set_tracks(has_secondary)
+    env.props['sid'] = 1
+    env.props['secondary-sid'] = has_secondary and 2 or nil
+    env.props['track-list'] = has_secondary and {
+        {type = 'sub', id = 1, lang = languages[1]},
+        {type = 'sub', id = 2, lang = languages[2]},
+    } or {{type = 'sub', id = 1, title = '简英双语'}}
+    env.props['sub-pos'] = 100
+    env.props['secondary-sub-pos'] = 0
+    env.props['sub-scale'] = 1
+    env.props['secondary-sub-scale'] = 1
+    env.props['sub-font-size'] = 38
+    env.props['sub-ass-override'] = 'scale'
+    env.props['sub-ass-extradata'] = header
+    env.props['sub-ass-style-overrides'] = nil
+    load_script()
+    env.events['file-loaded']()
+    return restore
+end
+
+local ASS65_EN = ASS65:gsub('Style: Dial%-JP[^\n]*\n', '')
+local restore65a = setup65(ASS65_EN, false)
+check('t65-english-bottom-recognized', value65('Dial-EN', 'MarginV') == 20,
+    tostring(value65('Dial-EN', 'MarginV')))
+check('t65-cn-above-english',
+    value65('Dial-CN', 'MarginV') == math.ceil(20 + 58 * 1.3),
+    tostring(value65('Dial-CN', 'MarginV')))
+check('t65-english-size-not-shrunk', value65('Dial-EN', 'Fontsize') == nil,
+    tostring(value65('Dial-EN', 'Fontsize')))
+restore65a()
+
+local restore65b = setup65(ASS65, false)
+local jp_margin = value65('Dial-JP', 'MarginV') or 0
+local en_margin = value65('Dial-EN', 'MarginV') or 0
+local cn_margin = value65('Dial-CN', 'MarginV') or 0
+check('t65-three-lines-bottom-to-top',
+    en_margin >= jp_margin + 52 * 1.3
+    and cn_margin >= en_margin + 58 * 1.3,
+    string.format('JP=%s EN=%s CN=%s', jp_margin, en_margin, cn_margin))
+restore65b()
+
+local restore65c = setup65(ASS65, true, {'zh-Hans', 'eng'})
+check('t65-dual-cn-en-cn-above', env.props['sub-pos'] == 75,
+    tostring(env.props['sub-pos']))
+check('t65-dual-cn-en-english-bottom', env.props['secondary-sub-pos'] == 100,
+    tostring(env.props['secondary-sub-pos']))
+check('t65-dual-cn-en-native-scale', env.props['secondary-sub-scale'] == 1,
+    tostring(env.props['secondary-sub-scale']))
+restore65c()
+
+-- 行高总和超过 PlayResY 时不能为了拉开间距把中文推出画面；保持片源布局。
+local ASS65_IMPOSSIBLE = ASS65:gsub('(Style: Dial%-EN,TestFont,)58', '%11000')
+local restore65d = setup65(ASS65_IMPOSSIBLE, false)
+check('t65-impossible-stack-keeps-original', value65('Dial-CN', 'MarginV') == nil,
+    tostring(value65('Dial-CN', 'MarginV')))
+restore65d()
+end)()
+end
+
+--------------------------------------------------------------------
+-- T66 竖排(@)字体保向（v1.0.18）：Aegisub 的 @ 前缀字体 = 字形旋转 90°。
+--   用户报障：脚本的字体覆盖把 OP/ED 两侧竖排职员表压成横排。全局 FontName
+--   对 @ 样式必须改为逐 Style 写回 `Style.FontName=@新字体`，中文主对白
+--   Style 本身是 @ 字体时同样保前缀；竖排样式不参与上下分离的 MarginV。
+--------------------------------------------------------------------
+do
+(function()
+local STYLE_FORMAT66 = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding'
+local function style_line66(name, size, alignment, margin_v, font)
+    return string.format(
+        'Style: %s,%s,%s,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,%d,10,10,%d,1',
+        name, font or 'TestFont', size, alignment, margin_v)
+end
+local ASS66 = table.concat({
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080',
+    '', '[V4+ Styles]', STYLE_FORMAT66,
+    style_line66('Default', 48, 2, 10),
+    style_line66('Dial-CN', 78, 2, 50),
+    style_line66('Dial-JP', 52, 2, 10),
+    style_line66('Vert-ED', 44, 4, 40, '@TestFont'),
+    '',
+}, '\n')
+
+local function override66(style_name, param)
+    local prefix = (param == '') and (style_name .. '=')
+        or (style_name .. '.' .. param .. '=')
+    for _, entry in ipairs(env.props['sub-ass-style-overrides'] or {}) do
+        if entry:sub(1, #prefix) == prefix then
+            local value = entry:sub(#prefix + 1)
+            return tonumber(value) or value
+        end
+    end
+    return nil
+end
+
+local function setup66(header, with_font)
+    local restore = fresh_script_env()
+    if with_font then
+        env.vfs[STATE_PATH] = '{"version":2,"target":"main",'
+            .. '"main":{"pos":100,"scale":1,"font":"Noto Sans CJK SC"},'
+            .. '"sec":{"pos":0,"scale":1}}'
+    end
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['track-list'] = {{type = 'sub', id = 1, title = '简日双语'}}
+    env.props['sub-pos'] = 100
+    env.props['sub-scale'] = 1
+    env.props['sub-font-size'] = 38
+    env.props['sub-ass-override'] = 'scale'
+    env.props['sub-ass-extradata'] = header
+    env.props['sub-ass-style-overrides'] = {'Encoding=-1'}
+    load_script()
+    env.events['file-loaded']()
+    return restore
+end
+
+local function vertical_entry()
+    for _, entry in ipairs(env.props['sub-ass-style-overrides'] or {}) do
+        if entry:sub(1, #'Vert-ED.FontName=') == 'Vert-ED.FontName=' then
+            return entry:sub(#'Vert-ED.FontName=' + 1)
+        end
+    end
+    return nil
+end
+
+local restore66 = setup66(ASS66, true)
+-- T67（v1.0.18）：双语 + 用户字体不得切 force —— force 用 sub-font-size 统一
+-- 渲染对白，会把样式表 CN=78 / JP=52 的字号层级压平（用户实机报障实证）。
+check('t67-bilingual-no-force', env.props['sub-ass-override'] == 'scale',
+    tostring(env.props['sub-ass-override']))
+check('t66-vertical-font-keeps-at', vertical_entry() == '@Noto Sans CJK SC',
+    tostring(vertical_entry()))
+check('t66-cn-font-no-at', override66('Dial-CN', 'FontName') == 'Noto Sans CJK SC',
+    tostring(override66('Dial-CN', 'FontName')))
+check('t66-no-global-fontname', override66('FontName', '') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+check('t66-vertical-no-marginv', override66('Vert-ED', 'MarginV') == nil,
+    tostring(override66('Vert-ED', 'MarginV')))
+restore66()
+
+-- 中文主对白 Style 本身是 @ 竖排字体：定向覆盖同样要带 @ 前缀。
+local ASS66_VCN = ASS66:gsub('Style: Dial%-CN,TestFont,', 'Style: Dial-CN,@TestFont,')
+local restore66b = setup66(ASS66_VCN, true)
+check('t66-cn-vertical-font-keeps-at',
+    override66('Dial-CN', 'FontName') == '@Noto Sans CJK SC',
+    tostring(override66('Dial-CN', 'FontName')))
+restore66b()
+
+-- 没有用户字体时不写任何 FontName（含竖排样式）。
+local restore66c = setup66(ASS66)
+check('t66-no-font-no-entries', vertical_entry() == nil
+    and override66('Dial-CN', 'FontName') == nil,
+    table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+restore66c()
+
+-- T67b 非双语文件 + 用户字体：force 通道照旧（回归保护）。
+local ASS66_NEUTRAL = ASS66:gsub('Dial%-CN', 'Upper'):gsub('Dial%-JP', 'Lower')
+local restore67 = setup66(ASS66_NEUTRAL, true)
+check('t67-nonbilingual-keeps-force', env.props['sub-ass-override'] == 'force',
+    tostring(env.props['sub-ass-override']))
+restore67()
 end)()
 end
 

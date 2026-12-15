@@ -1603,3 +1603,70 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 > v1.0.16 → **v1.0.17** 的不变量：检测采样不得采「正在淡入 / 淡出的事件」；
 > 左上角报告不得占用 show-text 消息栈、不得改全局 `osd-align-*`。API 版本不变。
 
+## 26. v1.0.18：单轨双语按 Style 排版、竖排(@)字体保向
+
+### 26.1 报障与根因
+
+用户报障（《Fool Night 02》截图）：字幕轨只有一条「简日双语」ASS，`sub-text-ass`
+显示为「中文\N日文」两行同屏，中文 `Dial-CN=78/MarginV50` 与日文 `Dial-JP=52/MarginV10`
+在画面上大面积重叠。v1.0.16 对所有单轨双语一律「完全不写覆盖」，无法只移动其中一种语言。
+真机读 `sub-ass-extradata` 确认该片是多 Style 结构（`Dial-CN` / `Dial-JP` / OP / ED / Note / Ruby …），
+具备按 Style 定向覆盖的条件。
+
+第二起报障：脚本选过字体后，OP/ED 两侧的竖排职员表变横排。根因是 ASS 竖排靠
+**字体名 `@` 前缀**（字形旋转 90°，Aegisub 里显示为 `@` 开头的字体），全局
+`FontName=` 覆盖把所有样式统一成横排字体。
+
+### 26.2 实现
+
+- `ass_style_info()` 解析 `[V4+ Styles]` 的 Format 列名，取每个 Style 的
+  Alignment / MarginV / **Fontname**；
+- `main_dialogue_lang_hint()` 只认底部对齐（Alignment 1/2/3）且语言可识别的
+  Style，排除 Top / OP / ED / IN / Staff / Note / Screen / Title / Sign / FX /
+  Ruby / Comment / Karaoke 与中性名；
+- `single_language_style_entries()` 生成定向覆盖：中文在上、日文最下、英文居中
+  （日文仅在 > `CN×dual_layout_scale` 时写 `Style.Fontsize`，`MarginV` 按
+  1.3×行高向上堆叠，总高度放不下时整体放弃）；
+- 字体覆盖统一 `push_font_entry()`：中文 Style 定向写 `CN.FontName`（中文本身
+  是 `@` 字体时保前缀），再对**每个 `@` 开头的样式**写 `Style.FontName=@新字体`
+  保向，去重后纳入 `single_style.managed_keys`，每轮按完整键名清理、`end-file` 清空；
+- 语言识别扩展：`Dial-CN` / `Dial-JP` / `Dial-EN` 等带分隔符词段、`english/eng/英文/英语/en`；
+  双轨 `compute_layout()` 新增中英组合（EN 置底、不缩放）。
+
+### 26.3 边界与门禁
+
+| 项 | 结论 |
+| --- | --- |
+| 事件内联 `\pos` / 同事件 `\N` 双语 | 不拆（不解析 Dialogue 文本、不改事件），保持原样。⚠ 片源混合形态实证（v1.0.18，用户实机 IPC + `sub-text-ass` 无标签 + 字高对照）：NEST《Fool Night》样式表虽有 `Dial-JP=52`，但多数双语对白是**同一事件 `\N` 双行共用 `Dial-CN=78`**，日文行与中文同字号——`Dial-JP` 只管纯日文事件。libass 无按行覆盖通道，事件改写需重建解码器（禁区），无法按行缩放；整盒 MarginV 分离仍生效 |
+| 共用同一 Style 的双语 | 无法识别语言，不写定向覆盖 |
+| 总高度 > `PlayResY` | 不强制重排（防把中文推出画面，T65 回退用例） |
+| 用户手动调位置 / 缩放 | `single_style.released=true`，本文件内 MarginV/Fontsize 让位；CN 字体覆盖保留 |
+| API / conf | 不新增字段、动作或键；API 仍 `1.0.0` |
+
+| 层 | 位置 | 结果 |
+| --- | --- | --- |
+| 单测 T64 / T65 / T66 | `tools/sub-style-test.lua` | 78/52 真实片源布局、EN 三行顺序、JP 限字号、字体作用域、手动让位、换片清场、超高回退、竖排 `@` 保向（无字体时不写 FontName） |
+| 真机 5o（layout 轮） | `tools/sub-style-probe-bilingual-layout.lua` | 无预置状态 + 重载对照：原始 / 排版两帧差分，检查覆盖项、分离带、中文在上、日文贴底、JP 像素缩小 |
+| 真机 5o（font 轮） | 同上（`SUBSTYLE_BL_MODE=font`） | 预置 state 字体：`Vert-CN.FontName=@Noto Sans CJK SC`（竖排保向）、`Dial-CN.FontName` 无 `@`、无全局 `FontName=` |
+| 门禁 | 全套 | 单测 **495** 条全绿；E2E 15 组 5a–5o **PASS fail=0** |
+
+> ⚠ **本机实测（mpv 0.41，exp-fontsize 实验）**：按 Style 的 `Fontsize` 覆盖
+> **只在字幕解码器 init 时生效**；会话中途改写 `sub-ass-style-overrides` 列表，
+> 同一解码器只会重新应用 `MarginV` / `FontName` 等字段，`Fontsize` 保持 init 时的值
+> （实验：init 时写 `Dial-JP.Fontsize=62.4` 生效；中途改写为 `20` 后带位置不变）。
+> 因此布局像素判据必须走「重载文件 → 覆盖随新解码器 init」的 5o layout 轮，
+> 不能用「同一会话内先删后写回」的 A/B 对照。这与 §19「override 变化触发
+> UPDATE_SUB_HARD 重建」并不矛盾——重建会重读属性，但 per-style Fontsize
+> 的应用时机在 mpv 内部绑定于 track 样式表的首次构建。
+
+> v1.0.17 → **v1.0.18** 的不变量：单轨双语禁止全局 `Fontsize` / `PlayResY`；
+> 字体覆盖不得丢失 `@` 竖排前缀；**双语文件禁用 force 渲染**（force 用
+> `sub-font-size` 统一渲染对白，压平 CN/JP 字号层级——用户实机实证：
+> `font=Noto` 状态启动时切 force，Dial-CN=78 与 Dial-JP=52 渲染成同字号；
+> `wants_force()` 在 `bilingual_preserve` 时短路，file-loaded 识别双语后
+> force→scale 切回，样式表字号随新渲染立即恢复）。样式级彩色仍由黑白预设
+> 经样式表 `PrimaryColour` / `OutlineColour` 替换（不走 force）；**内联
+> `\1c` 逐词彩色（强调词/歌词）在双语文件上保留原色**——歌词不是对白
+> 对话字幕，样式表覆盖不了内联标签（用户确认，2026-12-15）。定向键必须
+> 可完整清理。API 版本不变。
+
