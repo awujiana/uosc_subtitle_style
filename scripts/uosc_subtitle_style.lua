@@ -1,5 +1,5 @@
 ---- uosc_subtitle_style.lua —— 内封字幕样式快速切换（uosc 菜单）
--- @version: 1.0.21
+-- @version: 1.0.22
 -- ⚠ 上面这行版本标记由 script-modules/updater.lua 读取，用来判定本地版本：
 --   本地 >= 远端时不更新、绝不降级。改动功能时请同步递增版本号，否则
 --   自更新会认为本地仍是旧版（或误判成同版本反复「已更新」）。
@@ -838,6 +838,126 @@ local function strip_managed(list)
     return kept
 end
 
+--------------------------------------------------------------------
+-- v1.0.22 样式表写入门（仅流媒体：防句中重建丢句）
+--   真机实证（torrserver 流 + CR WEB-DL 内封简日双语单轨）：第一句双语显示中
+--   写 sub-ass-style-overrides（双语识别 / extradata 补应用 / 预设套用）会触发
+--   字幕解码器重建；流上已消费的字幕包无法像本地文件那样从 demuxer 队列重读，
+--   重建后新解码器拿不到该包 —— 首句中字整句丢失（只剩日文），seek 回去重新
+--   demux 才恢复；本地文件播放中全程无此现象（包仍可重读，历届 E2E 因此从未
+--   复现）。v1.0.22 真机补充实验：**暂停中本地文件**写列表同样会丢当前句
+--   （重建后渲染层立即清空，重读要等恢复播放 demux），因此门禁对暂停同样
+--   生效（暂停不计龄，落盘推迟到恢复播放后的空档）。
+--   适用范围（v1.0.22 定稿）：**仅流媒体**。本地文件一律立即写 —— 行为与
+--   v1.0.21 完全一致（E2E 374 项契约不回退）；流上句中写入才挂起。
+--   门规则（流媒体）：播放中有事件正在显示（sub-text / secondary-sub-text
+--   非空）时写入挂起，等「两句之间的空档」再落盘；暂停时不计龄（画面静止，
+--   推迟无害，且暂停中落盘会清空画面字幕）；连续对白没有空档时最多
+--   20 tick（5s）兜底落盘，保证样式最终一定生效。
+--   挂起值同时作为「当前应生效列表」：后写者必须基于它合并，否则互相冲掉。
+--   例外：播放尚未开始（playback-time < 0，file-loaded 加载链）立即写 ——
+--   此刻写字幕轨初始化才能读到；end-file 清场也强制立即写。
+--   ⚠ 状态与函数挂在既有 runtime 表上：主 chunk 已顶满 LuaJIT 200 局部量上限，
+--     不得新增顶层 local（历届教训见 schedule_font_rebuild / with_env 注释）。
+--------------------------------------------------------------------
+-- 「当前应生效」的列表：有挂起写入时读挂起值
+function runtime.style_list_current()
+    return runtime.style_list_pending
+        or mp.get_property_native('sub-ass-style-overrides')
+end
+
+-- 当前文件是否流媒体：网络协议头（http/ftp/rtsp/rtmp/mms/udp/rtp/tcp/sftp），
+-- 或 demuxer 走网络。流上重建才丢已消费包。
+-- ⚠ 不能用「任意 xxx://」判定：E2E 与本地测试大量使用 av://lavfi: 合成源，
+--   那是本地解码器（包可重读），误判成流会让句中写入被错误挂起
+--   （v1.0.22 开发期间 E2E preset/pos/probe 组 26 项失败的根因）。
+function runtime.style_list_stream()
+    local path = mp.get_property('stream-open-filename')
+        or mp.get_property('path') or ''
+    if path:match('^https?://') or path:match('^ftps?://')
+        or path:match('^rts[pt]://') or path:match('^rtmp[stw]?://')
+        or path:match('^mms?s?://') or path:match('^[ust]dp://')
+        or path:match('^tcp://') then
+        return true
+    end
+    return mp.get_property_bool('demuxer-via-network', false)
+end
+
+-- 调试输出（SUBSTYLE_GATE_DEBUG=1）：门禁判定与落盘时序排查用
+-- ⚠ 必须挂 runtime 表：主 chunk 顶满 200 局部量上限，不得新增 local
+runtime.style_list_dbg = os.getenv('SUBSTYLE_GATE_DEBUG') == '1'
+function runtime.gate_log(tag, detail)
+    if not runtime.style_list_dbg then return end
+    print(string.format('[SLG] %s pt=%s pause=%s main=%q sec=%q %s', tag,
+        tostring(mp.get_property_number('playback-time', -1)),
+        tostring(mp.get_property_bool('pause', false)),
+        mp.get_property('sub-text') or '', mp.get_property('secondary-sub-text') or '',
+        detail or ''))
+end
+
+-- 是否处于「句中」（重建会丢当前句的窗口；仅流媒体适用，本地恒 false）
+function runtime.style_list_busy()
+    if not runtime.style_list_stream() then
+        return false    -- 本地文件：包可重读，不丢句，立即写（v1.0.21 行为）
+    end
+    if (mp.get_property_number('playback-time', -1) or -1) < 0 then
+        return false    -- 播放未开始：加载链写入正是为了让解码器 init 读到
+    end
+    local main = mp.get_property('sub-text')
+    if main ~= nil and main ~= '' then return true end
+    local sec = mp.get_property('secondary-sub-text')
+    if sec ~= nil and sec ~= '' then return true end
+    return false
+end
+
+-- 落盘挂起值（若有）
+function runtime.style_list_flush()
+    if runtime.style_list_timer then
+        runtime.style_list_timer:kill()
+        runtime.style_list_timer = nil
+    end
+    local v = runtime.style_list_pending
+    if v == nil then return end
+    runtime.style_list_pending = nil
+    mp.set_property_native('sub-ass-style-overrides', v)
+    runtime.gate_log('FLUSH', '#=' .. #v)
+end
+
+-- 丢弃挂起值（换文件：新文件的加载链会全量重算）
+function runtime.style_list_reset()
+    runtime.style_list_pending = nil
+    if runtime.style_list_timer then
+        runtime.style_list_timer:kill()
+        runtime.style_list_timer = nil
+    end
+end
+
+-- 带防丢句的写入；force=true 绕过空档判断（end-file 清场）
+function runtime.style_list_write(value, force)
+    if force or not runtime.style_list_busy() then
+        runtime.gate_log(force and 'WRITE(force)' or 'WRITE(immediate)', '#=' .. #value)
+        runtime.style_list_flush()
+        mp.set_property_native('sub-ass-style-overrides', value)
+        return
+    end
+    runtime.gate_log('DEFER', '#=' .. #value)
+    runtime.style_list_pending = value
+    runtime.style_list_age = 0
+    if not runtime.style_list_timer then
+        -- mpv 的 Lua 定时器对象被 GC 后会停摆，必须保留引用（见 schedule_font_rebuild）
+        runtime.style_list_timer = mp.add_periodic_timer(0.25, function()
+            if not runtime.style_list_pending then return end
+            -- 暂停中画面静止，推迟无害：不计龄（挂起等恢复播放后的空档）
+            if mp.get_property_bool('pause', false) then return end
+            runtime.style_list_age = runtime.style_list_age + 1
+            if (not runtime.style_list_busy()) or runtime.style_list_age >= 20 then
+                runtime.gate_log(runtime.style_list_busy() and 'FLUSH(age-cap)' or 'FLUSH(gap)')
+                runtime.style_list_flush()
+            end
+        end)
+    end
+end
+
 local function style_equal(a, b)
     if a == b then return true end
     if not a or not b then return false end
@@ -1392,7 +1512,7 @@ local function apply_style_channel(target_style)
         -- Outline 仍是脚本像素单位，只在 force + sub-outline-size 通道作用于普通对白。
     end
 
-    local cur_list = mp.get_property_native('sub-ass-style-overrides') or {}
+    local cur_list = runtime.style_list_current() or {}
     local function font_override_signature(list)
         local parts = {}
         for _, entry in ipairs(list or {}) do
@@ -1413,7 +1533,7 @@ local function apply_style_channel(target_style)
     end
     for _, v in ipairs(want) do merged[#merged + 1] = v end
     if not same_list(cur_list, merged) then
-        mp.set_property_native('sub-ass-style-overrides', merged)
+        runtime.style_list_write(merged)
     end
     return old_font_signature ~= font_override_signature(merged)
 end
@@ -3714,10 +3834,10 @@ end
 local function preserve_bilingual_now()
     if bilingual_preserve then return end
     bilingual_preserve = true
-    local cur = mp.get_property_native('sub-ass-style-overrides') or {}
+    local cur = runtime.style_list_current() or {}
     local kept = strip_managed(cur)
     if not same_list(cur, kept) then
-        mp.set_property_native('sub-ass-style-overrides', kept)
+        runtime.style_list_write(kept)
     end
     apply_all(false)
     nudge_reconfigure()
@@ -3875,10 +3995,13 @@ mp.register_event('end-file', function()
     -- PlayResY / Fontsize 是按上一部片子的 ASS 头算出的绝对值。字幕解码器卸载
     -- 后不清除，会一直留到下一个文件解码器初始化，表现为「位置还在黑边里、
     -- 字号还是上一部」。file-loaded 的 apply_all 虽会重写，但已晚于解码器 init。
+    -- v1.0.22：换片时挂起值一并作废（其内容全是托管键，本就是清场目标）；
+    -- 此刻播放已停止，强制立即写（绕过空档判断，sub-text 可能还留着旧值）。
+    runtime.style_list_reset()
     local cur = mp.get_property_native('sub-ass-style-overrides') or {}
     local kept = strip_managed(cur)
     if not same_list(cur, kept) then
-        mp.set_property_native('sub-ass-style-overrides', kept)
+        runtime.style_list_write(kept, true)
     end
     single_style.managed_keys = {}
     single_style.released = false
@@ -3891,6 +4014,9 @@ end)
 apply_all(false)
 
 mp.register_event('file-loaded', function()
+    -- v1.0.22：上个文件的挂起写入作废；本文件加载链（清自动预设 / 布局 /
+    -- 字号参照）全部发生在播放开始前，playback-time < 0 时空档门自动直写。
+    runtime.style_list_reset()
     -- v1.0.12：per-file 账本全部清零，别把上个文件的字号参照 / 行数带到新文件。
     ass_ref_units = nil
     ass_applied_header = nil

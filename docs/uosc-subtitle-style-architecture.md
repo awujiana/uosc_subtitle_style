@@ -1768,3 +1768,16 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | 单测 | 新增 4 条：`t64-layered-legacy-preset-stacks-spacing`、`t64-layered-legacy-preset-persisted`、`t64-spacing-preset-native-clears-stack`、`t64-legacy-spacing-preset-reloaded`（模拟重启读取缓存）；总 **529 条全绿** |
 | 真机 5o | `layered` 轮新增「选择旧版预设立即写 `CN.MarginV`/`JP.Fontsize=44`」与「`preset.json` 已保存 `single_spacing=legacy`」两条断言；E2E 15 组 **374 条 PASS / 0 FAIL** |
 
+
+### 26.10 v1.0.22：流媒体首句双语中字丢失（样式表写入门）
+
+用户报障：torrserver 流播放 CR WEB-DL（内封「简日双语」单轨，CN+JP 同轨、CN 高 Layer 在上），初次打开视频转预设样式时**第一句双语的中字丢失**（只剩日文），seek 回去重播才恢复；本地文件从未复现。
+
+| 项 | 内容 |
+| --- | --- |
+| 根因（真机实证） | 第一句双语显示期间（pt≈3.4–6.9），双语识别 / `preserve_bilingual_now` / 预设套用链写 `sub-ass-style-overrides` → 字幕解码器重建；**流上已消费的字幕包无法从 demuxer 队列重读**（内封字幕不支持向后 demux），重建后新解码器拿不到该包 → 首句中字整句丢失，seek 重新 demux 才恢复。本地文件播放中包仍可重读，历届 E2E 因此从未复现。补充实验：**暂停中本地文件**写列表同样丢当前句（重建后渲染层立即清空，重读要等恢复播放 demux） |
+| 复现方法学 | 本地夹具此前永远复现不了：① 单 Cluster 夹具里 mpv 重建后按 Cluster 粒度重读包，所有包永远可重取 → 改为按 2s 切多 Cluster、字幕块归入其时间码所在簇（块时间码为**簇内相对值**，Matroska 规范）；② 差分带检测不能用白芯阈值（彩色黄字 RGB>225 看不见）→ 改字幕层 vs 视频层差分；③ **多 Cluster 夹具的簇内块序必须字幕块先于视频帧**（与单簇分支既有约定一致），否则 `--pause=yes` / 起播 ~2s 内 demuxer 读不到字幕块、`sub-text` 恒空，探针断言全面失真（v1.0.22 开发期间 39 项 E2E 假失败的根因之一） |
+| 门禁设计 | **仅流媒体**（URL 网络协议头或 `demuxer-via-network`；`av://lavfi:` 等本地合成源不算流——误判曾让 E2E preset/pos/probe 组 26 项写入被错误挂起）：句中（`sub-text` / `secondary-sub-text` 非空且 `playback-time ≥ 0`）写入挂起 `runtime.style_list_pending`；0.25s 周期轮询，句间空档（`busy()==false`）落盘；连续对白 20 tick（5s）兜底；**暂停不计龄**（暂停中落盘清空画面字幕）；挂起值经 `style_list_current()` 作为「当前应生效列表」供后写者合并，防止互相冲掉；加载链（`playback-time < 0`，解码器 init 必须读到）与 `end-file` 清场强制直写。本地文件一律立即写，行为与 v1.0.21 完全一致，E2E 374 项契约零回退 |
+| 实现 | 三个写入点全部改走 `runtime.style_list_write`（`apply_style_channel` / `preserve_bilingual_now` / end-file），状态与函数挂既有 `runtime` 表（主 chunk 顶满 LuaJIT 200 局部量上限，**不得新增顶层 local**——开发期间两次踩坑：`local style_list_gate`、`local function gate_log` 都直接炸加载）；`SUBSTYLE_GATE_DEBUG=1` 输出 `[SLG]` WRITE/DEFER/FLUSH 时序 |
+| 单测 | `stylegate-*` 9 条：句中挂起 / 空档落盘+轮询停止 / 次轨句中挂起 / 19 tick 仍挂起、20 tick 兜底 / 暂停不计龄、恢复后兜底 / 加载链直写 / end-file 强制剥托管键 / **本地文件句中立即写**；总 **540 条全绿** |
+| 真机验证 | torrserver 真实流：首句双语全程 `sub="会合\…"`，差分直方图 **CN 950–990 与 JP 1000–1070 双带全程在场**；两次句中写入 `DEFER`（pt 3.37/3.47），落盘移至句间空档（pt 6.92 `FLUSH(gap)`，`sub=""`）；seek 回看正常。E2E 15 组 **374 条 PASS / 0 FAIL** |

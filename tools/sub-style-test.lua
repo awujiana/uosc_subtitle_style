@@ -149,6 +149,7 @@ local function fresh_script_env()
     env.script_messages = {}   -- command_native 的 script-message-to（对外 API 回复/转发）
     env.observers = {}
     env.opt_overrides, env.vfs, env.raw_shots = {}, {}, {}
+    env.periodic_timers = {}   -- v1.0.22 add_periodic_timer 桩（写入门空档轮询）
 
     local mp_stub = {}
     function mp_stub.get_property(name) return env.props[name] end
@@ -189,6 +190,13 @@ local function fresh_script_env()
     function mp_stub.add_timeout(delay, fn)
         env.timers[#env.timers + 1] = fn
         env.timer_durs[#env.timer_durs + 1] = delay
+    end
+    -- v1.0.22 样式表写入门的空档轮询桩：env.fire_periodic() 手动驱动 tick
+    function mp_stub.add_periodic_timer(interval, fn)
+        local t = { interval = interval, fn = fn, killed = false,
+            kill = function(self) self.killed = true end }
+        env.periodic_timers[#env.periodic_timers + 1] = t
+        return t
     end
     -- v1.0.17 左上角报告走独立 osd-overlay：桩记录 data/显示时长，
     -- update 追加进 env.showtexts（沿用 last_showtext() 断言习惯），
@@ -1152,6 +1160,14 @@ end
 function api_state()
     local ok, v = pcall(jdec, env.props['user-data/uosc_subtitle_style/state'] or '{}')
     return ok and v or {}
+end
+-- v1.0.22 样式表写入门：手动驱动 add_periodic_timer 的空档轮询 tick
+function fire_periodic(n)
+    for _ = 1, n or 1 do
+        for _, t in ipairs(env.periodic_timers or {}) do
+            if not t.killed then t.fn() end
+        end
+    end
 end
 
 -- 默认（show_keep_original=no）：保持原样不弹 OSD；套用了预设仍照常显示
@@ -4505,6 +4521,155 @@ end
     check('t69-external-gray-outline-no-force', env.props['sub-ass-override'] == 'scale',
         tostring(env.props['sub-ass-override']))
     restore69c()
+end)()
+
+--------------------------------------------------------------------
+-- T60 v1.0.22 样式表写入门（流媒体防丢句）
+--   真机实证：句中（事件显示中）写 sub-ass-style-overrides 触发解码器重建，
+--   流上已消费的事件包无法重读 → 首句中字丢失。门规则：句中写入挂起，
+--   空档（sub-text / secondary-sub-text 均空）落盘；连续对白 20 tick 兜底；
+--   暂停不计龄；playback-time < 0（加载链）与 end-file 强制直写；
+--   挂起值作为「当前应生效列表」供后写者合并。
+--------------------------------------------------------------------
+;(function()
+    -- ① 句中写入挂起：preset-apply 不直接落盘，属性不变、轮询建立
+    local r60a = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['playback-time'] = 3.4
+    env.props['sub-text'] = '会合\n待ち合わせ'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    env.messages['preset-apply']()
+    check('stylegate-busy-write-deferred',
+        env.props['sub-ass-style-overrides'] == nil
+        and env.props['sub-color'] == '#FFFFFF',
+        string.format('list=%s color=%s',
+            tostring(env.props['sub-ass-style-overrides']),
+            tostring(env.props['sub-color'])))
+    check('stylegate-pending-timer-armed', #env.periodic_timers == 1
+        and not env.periodic_timers[1].killed,
+        tostring(#env.periodic_timers))
+    -- ② 空档落盘：sub-text 清空后第一个 tick，挂起值写入属性且轮询停止
+    env.props['sub-text'] = ''
+    fire_periodic(1)
+    check('stylegate-gap-flushes-pending',
+        env.props['sub-ass-style-overrides'] ~= nil
+        and env.periodic_timers[1].killed,
+        string.format('list=%s killed=%s',
+            tostring(env.props['sub-ass-style-overrides'] ~= nil),
+            tostring(env.periodic_timers[1].killed)))
+    r60a()
+
+    -- ③ 次字幕事件也算句中：secondary-sub-text 非空同样挂起
+    local r60b = fresh_script_env()
+    set_tracks(true)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['playback-time'] = 2.0
+    env.props['sub-text'] = ''
+    env.props['secondary-sub-text'] = 'まちあわせ'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    env.messages['preset-apply']()
+    check('stylegate-sec-busy-deferred', env.props['sub-ass-style-overrides'] == nil,
+        tostring(env.props['sub-ass-style-overrides']))
+    r60b()
+
+    -- ④ 连续对白没有空档：20 tick（5s）兜底落盘，样式最终生效
+    local r60c = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['playback-time'] = 5.0
+    env.props['sub-text'] = '连续对白不停歇'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    env.messages['preset-apply']()
+    fire_periodic(19)
+    check('stylegate-19-ticks-still-deferred',
+        env.props['sub-ass-style-overrides'] == nil,
+        tostring(env.props['sub-ass-style-overrides']))
+    fire_periodic(1)
+    check('stylegate-20-ticks-forces-flush',
+        env.props['sub-ass-style-overrides'] ~= nil,
+        tostring(env.props['sub-ass-style-overrides'] ~= nil))
+    r60c()
+
+    -- ⑤ 暂停不计龄：暂停中反复 tick 不落盘，恢复播放后照常兜底
+    local r60d = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['playback-time'] = 4.0
+    env.props['pause'] = true
+    env.props['sub-text'] = '暂停中的句子'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    env.messages['preset-apply']()
+    fire_periodic(30)
+    check('stylegate-pause-no-aging',
+        env.props['sub-ass-style-overrides'] == nil,
+        tostring(env.props['sub-ass-style-overrides']))
+    env.props['pause'] = false
+    fire_periodic(20)
+    check('stylegate-resume-then-flush',
+        env.props['sub-ass-style-overrides'] ~= nil,
+        tostring(env.props['sub-ass-style-overrides'] ~= nil))
+    r60d()
+
+    -- ⑥ 加载链直写：playback-time < 0（播放未开始）即使 sub-text 残留也立即写，
+    --    保证字幕轨解码器 init 时列表就位
+    local r60e = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['sub-text'] = '上个文件残留'
+    env.props['sub-ass-style-overrides'] = {'Fontsize=50'}
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    check('stylegate-load-phase-writes-immediately',
+        env.props['sub-ass-style-overrides'] ~= nil
+            and #env.props['sub-ass-style-overrides'] == 0,
+        tostring(env.props['sub-ass-style-overrides']))
+    r60e()
+
+    -- ⑦ end-file 清场强制直写：即便句中（sub-text 残留）也立即剥托管键
+    local r60f = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['playback-time'] = 8.0
+    env.props['sub-text'] = '旧文件最后一句'
+    env.props['sub-ass-style-overrides'] = {'Fontsize=50', 'UserKey=1'}
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    load_script()
+    env.events['end-file']()
+    check('stylegate-endfile-forces-strip',
+        env.props['sub-ass-style-overrides'] ~= nil
+            and #env.props['sub-ass-style-overrides'] == 1
+            and env.props['sub-ass-style-overrides'][1] == 'UserKey=1',
+        tostring(env.props['sub-ass-style-overrides']))
+    r60f()
+
+    -- ⑧ 本地文件句中不挂门禁：包可重读，写入立即生效（v1.0.21 行为不回退）
+    local r60g = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['path'] = 'C:/videos/local-anime-01.mkv'
+    env.props['playback-time'] = 3.4
+    env.props['sub-text'] = '会合\n待ち合わせ'
+    load_script()
+    env.messages['preset-apply']()
+    check('stylegate-local-writes-immediately',
+        env.props['sub-ass-style-overrides'] ~= nil
+        and env.props['sub-color'] == '#FFFFFF',
+        string.format('list=%s color=%s',
+            tostring(env.props['sub-ass-style-overrides']),
+            tostring(env.props['sub-color'])))
+    r60g()
 end)()
 
 for _, r in ipairs(restore50) do r() end
