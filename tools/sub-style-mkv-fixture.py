@@ -91,14 +91,14 @@ def _s(eid, v):
 
 
 def _block_group(track_no, text, read_order=None, duration_ms=60000,
-                 style='Default', timecode_ms=0):
+                 style='Default', timecode_ms=0, layer=0):
     """Matroska BlockGroup：Block + BlockDuration（TimecodeScale=1ms）。"""
     if read_order is None:
         payload = text                       # 视频帧：原始 JPEG 字节
     else:
         # S_TEXT/ASS 块格式：ReadOrder,Layer,Style,Actor,MarginL,MarginR,
         #                    MarginV,Effect,Text
-        payload = ('%d,0,%s,,0,0,0,,%s' % (read_order, style, text)).encode('utf-8')
+        payload = ('%d,%d,%s,,0,0,0,,%s' % (read_order, layer, style, text)).encode('utf-8')
     block = (bytes([0x80 | track_no]) + struct.pack('>h', timecode_ms)
              + b'\x00' + payload)
     return _el('A0', _el('A1', block) + _u('9B', duration_ms))
@@ -106,7 +106,7 @@ def _block_group(track_no, text, read_order=None, duration_ms=60000,
 
 def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
           frame_color=(110, 110, 110), styles=(), extra_subs=(),
-          lang=None, event_styles=None, playres_y=None,
+          lang=None, event_styles=None, event_layers=None, playres_y=None,
           primary_ass='&H00FFFFFF', outline_ass='&H00000000',
           video_frames=1, fps=25):
     """写出 MKV，返回 path。bars>0 表示上下各留这么多像素的纯黑条。
@@ -213,7 +213,8 @@ def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
     blocks = []
     for i, text in enumerate(events):
         style = event_styles[i] if event_styles and i < len(event_styles) else 'Default'
-        blocks.append(_block_group(2, text, read_order=i, style=style))
+        layer = event_layers[i] if event_layers and i < len(event_layers) else 0
+        blocks.append(_block_group(2, text, read_order=i, style=style, layer=layer))
     for j, spec in enumerate(extra_subs):
         for i, text in enumerate(spec.get('events') or ()):
             blocks.append(_block_group(3 + j, text, read_order=i))

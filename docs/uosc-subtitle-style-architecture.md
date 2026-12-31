@@ -1650,7 +1650,7 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | 单测 T64 / T65 / T66 | `tools/sub-style-test.lua` | 78/52 真实片源布局、EN 三行顺序、JP 限字号、字体作用域、手动让位、换片清场、超高回退、竖排 `@` 保向（无字体时不写 FontName） |
 | 真机 5o（layout 轮） | `tools/sub-style-probe-bilingual-layout.lua` | 无预置状态 + 重载对照：原始 / 排版两帧差分，检查覆盖项、分离带、中文在上、日文贴底、**对白带行距收紧（gap≤8px）**、JP 像素缩小 |
 | 真机 5o（font 轮） | 同上（`SUBSTYLE_BL_MODE=font`） | 预置 state 字体：`Vert-CN.FontName=@Noto Sans CJK SC`（竖排保向）、`Dial-CN.FontName` 无 `@`、无全局 `FontName=` |
-| 门禁 | 全套 | 单测 **524** 条全绿；E2E 15 组 5a–5o **366 条 PASS / 0 FAIL** |
+| 门禁 | 全套 | 单测 **525** 条全绿；E2E 15 组 5a–5o **372 条 PASS / 0 FAIL** |
 
 > ⚠ **本机实测（mpv 0.41，exp-fontsize 实验）**：按 Style 的 `Fontsize` 覆盖
 > **只在字幕解码器 init 时生效**；会话中途改写 `sub-ass-style-overrides` 列表，
@@ -1695,7 +1695,7 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | --- | --- | --- |
 | 单测 T69 | `tools/sub-style-test.lua` | 内封白字 + `#4A4243` 描边检出并套预设、不写 outline-size、保持 scale、样式表写入配色且无 Fontsize/PlayResY；标准白字黑边保持原样；外挂解析路径同判 |
 | 真机 preset-g | `tools/sub-style-e2e.py` + `probe-preset.lua` | 内封多帧 MKV：override=scale、`sub-outline-size` 保持基线 1.65、样式表含 `PrimaryColour` / `OutlineColour`；截图灰紫描边 1830 → 281、纯黑 1822、白字 1567、报告区差分 4234 |
-| 门禁 | 全套 | 单测 **524** 条全绿；E2E 15 组 5a–5o **366 条 PASS / 0 FAIL** |
+| 门禁 | 全套 | 单测 **525** 条全绿；E2E 15 组 5a–5o **372 条 PASS / 0 FAIL** |
 
 ### 26.5 补：单轨双语行距自适应收紧（1.3 → 30px → 25px）
 
@@ -1720,9 +1720,9 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 
 | 层 | 位置 | 结果 |
 | --- | --- | --- |
-| 单测 | `tools/sub-style-test.lua` | T64/T65/T66 共 32 条，覆盖描边收紧、日文缩小、行距自适应与清理；总 **524 条全绿** |
+| 单测 | `tools/sub-style-test.lua` | T64/T65/T66 共 32 条，覆盖描边收紧、日文缩小、行距自适应与清理；总 **525 条全绿** |
 | 真机 5o | `tools/sub-style-probe-bilingual-layout.lua` | `Dial-CN.MarginV=71`、`Dial-JP.Fontsize=53`、CN/JP `Outline=3`、对白带 `gap=5px`、中文在上 / 日文贴底 / 日文缩小全部 PASS |
-| 门禁 | 全套 | 语法 42 文件 FAIL 0；单测 **524**；conf 52 项 PASS；E2E 15 组 **366 条 PASS / 0 FAIL** |
+| 门禁 | 全套 | 语法 42 文件 FAIL 0；单测 **525**；conf 52 项 PASS；E2E 15 组 **372 条 PASS / 0 FAIL** |
 
 ### 26.6 补：恢复默认后被自动预设顶回（reset 应按当前文件保持原样）
 
@@ -1735,9 +1735,9 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | 项 | 结论（源码 + 真机实证） |
 | --- | --- |
 | 修复 | `reset()` 不再预约 `run_inspect`：`inspect_gen=inspect_gen+1` 作废旧检测链，`inspect_done=true`；新增 per-file `runtime.reset_original=true`，`run_inspect()` 看到即直接保持完成状态；`file-loaded`（新文件）清 `reset_original=false`，手动 `inspect` 消息也先清该标记，从而换文件或手动重检仍恢复自动检测/预设 |
-| 单测 | 新增 T45e 4 条：首次自动套用 → `reset` 立即清掉 `PrimaryColour/OutlineColour` 覆盖 → `flush_timers()` 后仍保持原样 → `file-loaded` 换文件后自动预设恢复；总 **524 条全绿** |
+| 单测 | 新增 T45e 4 条：首次自动套用 → `reset` 立即清掉 `PrimaryColour/OutlineColour` 覆盖 → `flush_timers()` 后仍保持原样 → `file-loaded` 换文件后自动预设恢复；总 **525 条全绿** |
 | 真机 preset-a-reset | 在原有 preset-a（外挂彩色 fixture）自动套用后发送 `script-message reset`：0.5s 后 `sub-ass-style-overrides` 中 `PrimaryColour/OutlineColour` 为空；再等待 1.6s（超过 `inspect_delay=1.2s`）仍为空；截图字幕带回到原黄色（yellow=1840、white=0） |
-| 门禁 | 语法 42 文件 FAIL 0；单测 **524**；conf 52 项 PASS；E2E 15 组 5a–5o **366 条 PASS / 0 FAIL**（生产整合包预计 373） |
+| 门禁 | 语法 42 文件 FAIL 0；单测 **525**；conf 52 项 PASS；E2E 15 组 5a–5o **372 条 PASS / 0 FAIL**（生产整合包预计 379） |
 
 ### 26.7 补：选字体不生效 / 自动预设行距比恢复原样后套预设大
 
@@ -1747,6 +1747,12 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | --- | --- |
 | Bug 1：选字体不生效 | ① `apply_all` 只用 `sub-font` 属性前后是否变化判定 `font_changed`；生产 `mpv.conf` 默认 `sub-font=Noto Sans CJK SC`，再选同一字体时属性不变，但样式表新增 `Dial-CN.FontName=...`，两跳重建未排队，FontName 只在解码器 init 生效 → 选字体看起来没反应。修复：`apply_style_channel` 返回 `FontName=` 覆盖签名是否变化，`apply_all` 把它并入 `font_changed`。② 顺带发现 `schedule_font_rebuild` 第二跳用 `mp.get_property_native('sub-ass-override')` 读 choice，mpv 对 `yes` 返回布尔 `true`，与字符串 `'yes'` 比较恒假，override 会卡在 `yes` 回不到 `scale`；现在统一用 `mp.get_property()` 读 choice（`apply_all` 的 `t_now/o_now` 同样修正）。 |
 | Bug 2：自动预设行距大 | 单轨双语默认走 `single_style` 显式 `MarginV` 堆叠（`CN.MarginV=62`），把两行强制拉开；而「恢复默认」后 `single_style.released=true` 不再写 `MarginV`，手动套预设只改配色/字体，于是保留字幕组原生布局（libass 碰撞紧贴）。修复：`ass_note_text` 根据当前对白实际行顺序置 `runtime.single_natural_order`——首行日文/英文、末行中文时（日文事件在前），libass 原生碰撞已能把中文顶到日文上方并保持紧贴间距，`single_language_style_entries` 不再输出 `MarginV`（仍写 `JP.Fontsize` 缩小与 `Outline` 封顶）；中文事件在前才保留显式 `MarginV` 防止碰撞换序。另修复 `reapply_ass_track` 首次收到 `sub-ass-extradata` 直接 return 的漏应用。 |
-| 单测 | 新增 4 条：`t64-natural-order-keeps-native-margins`、`t64-cn-first-keeps-explicit-margins`、`t68-same-subfont-still-queues-rebuild`、`t68-same-subfont-rebuild-returns-scale`；总 **524 条全绿** |
-| 真机 5o | 新增 `font` 轮运行时选 Noto（`--sub-font` 基线同名）断言两跳重建 `saw_yes=true final=scale`；新增 `natural` 轮（日文事件在前夹具）断言无 `Dial-CN.MarginV`/`Dial-JP.MarginV`、`JP.Fontsize=53`、`Outline=3`、中文在上且 gap=8px；E2E 15 组 5a–5o **366 条 PASS / 0 FAIL** |
+| 单测 | 新增 5 条：`t64-natural-order-keeps-native-margins`、`t64-cn-first-keeps-explicit-margins`、`t64-layered-native-keeps-original-geometry`、`t68-same-subfont-still-queues-rebuild`、`t68-same-subfont-rebuild-returns-scale`；总 **525 条全绿** |
+| 真机 5o | 新增 `font` 轮运行时选 Noto（`--sub-font` 基线同名）断言两跳重建 `saw_yes=true final=scale`；新增 `natural` 轮（日文事件在前夹具）断言无 `Dial-CN.MarginV`/`Dial-JP.MarginV`、`JP.Fontsize=53`、`Outline=3`、中文在上且 gap=8px；新增 `layered` 轮（CN Layer=1 / JP Layer=0 夹具）断言无 `Dial-CN.MarginV`/`Dial-JP.MarginV`/`Dial-JP.Fontsize`、白字分带中文在上紧贴；E2E 15 组 5a–5o **372 条 PASS / 0 FAIL** |
+
+### 26.8 补：分层事件（CN Layer=1 / JP Layer=0）导致自动预设间距仍偏大
+
+实际用户片源（`简日双语` 内封 ASS）事件为 `Dialogue: 1,...,Dial-CN` 与 `Dialogue: 0,...,Dial-JP`，libass 对不同 Layer 不做碰撞重排，原版靠 Style 自带 `MarginV`（CN50 / JP10）紧贴。旧 `single_natural_order` 只看 `sub-text` 首行语言，而该片源 `sub-text` 首行是中文，未命中，仍然写 `Dial-CN.MarginV=62` + `Dial-JP.Fontsize=44` 把间距拉大；「恢复原版后再手动套预设」只是因为 `single_style.released=true` 不再写布局覆盖。
+
+修复：`ass_note_text` 解析 `sub-text/ass-full` 的 `Dialogue:` 层号与 Style，CN 层集合与 JP/EN 层集合不相交时置 `runtime.single_layered_native=true`，`single_language_style_entries` 跳过所有 `MarginV` 与 `Dial-JP.Fontsize`，仅保留 `Outline > 3 → 3` 封顶；单测 `t64-layered-native-keeps-original-geometry`；真机 `layered` 轮 `white_bands=2 cn=323..338 jp=344..353 gap=5` PASS。
 

@@ -5,7 +5,14 @@
 
 ## [未发布]
 
-暂无。
+### 修复
+
+- **首次自动套预设上下间距仍比恢复原版后大**：真机实际片源（简日双语内封 ASS）把 CN 事件写在 Layer 1、JP 写在 Layer 0，libass 对跨层事件不做碰撞重排，原版靠 Style 自带 `MarginV`（CN50/JP10）紧贴显示；旧逻辑只看 `sub-text` 行顺序，而该片源 `sub-text` 首行是中文，未命中 natural-order 分支，仍然写 `Dial-CN.MarginV=62` / `Dial-JP.Fontsize=44` 把两行拉开。现在解析 `sub-text/ass-full` 的 `Dialogue:` 层号，CN 与 JP/EN 所在层不相交时置 `runtime.single_layered_native=true`，只保留 `>3` 的描边封顶，不写任何 `MarginV` / `Dial-JP.Fontsize`，恢复原版紧贴间距；新增单测 `t64-layered-native-keeps-original-geometry` 与 E2E layered 轮（无 MarginV / 无 JP Fontsize / 白字分带 CN 在上紧贴）。
+- 测试隔离：`preset-g` 灰紫描边像素统计只取字幕行（y310–345），排除 y272–309 的 uosc 控件图标固定灰紫像素，不放宽阈值。
+
+### 验证
+
+- 单测 **525 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **372 条 PASS / 0 FAIL**（生产整合包预计 379 条）。
 
 ## [1.0.19] - 2026-12-31
 

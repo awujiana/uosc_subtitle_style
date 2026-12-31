@@ -647,7 +647,9 @@ def main():
     #    描边变纯黑（#000000）、白字仍在；且全程不切 force（探针属性层已断言）。
     def is_gray_purple(r, g, b):
         return abs(r - 74) <= 12 and abs(g - 66) <= 12 and abs(b - 67) <= 12
-    G_BAND_LO, G_BAND_HI = 260, 345
+    # 只数字幕行（y314-343）：y272-309 是 uosc 控件图标的固定灰紫像素
+    # （early/late 恒 527 个），混进区域会把字幕描边已变黑的结果误判成残留。
+    G_BAND_LO, G_BAND_HI = 310, 345
     g_early_gp = band_color_count('preset-g-early', G_BAND_LO, G_BAND_HI, is_gray_purple)
     g_late_gp = band_color_count('preset-g-late', G_BAND_LO, G_BAND_HI, is_gray_purple)
     g_late_black = band_color_count('preset-g-late', G_BAND_LO, G_BAND_HI,
@@ -1341,6 +1343,20 @@ def main():
         styles=(cn_style, jp_style),
         video_frames=200, fps=25,
     )
+    bl_layered_cn_style = (
+        'Style: Dial-CN,Arial,78,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,'
+        '0,0,0,0,100,100,0,0,1,3,0,2,23,23,50,1')
+    bl_layered_jp_style = (
+        'Style: Dial-JP,Arial,52,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,'
+        '0,0,0,0,100,100,0,0,1,3,0,2,30,30,10,1')
+    bl_layered_fixture = os.path.join(workdir, 'bilingual-style-layered.mkv')
+    mkvmod.build(
+        bl_layered_fixture, bars=0, playres_y=1080,
+        events=('中文对白测试', '日本語の対白テスト'),
+        event_styles=('Dial-CN', 'Dial-JP'), event_layers=(1, 0),
+        styles=(bl_layered_cn_style, bl_layered_jp_style),
+        video_frames=200, fps=25,
+    )
     bl_cmd = [
         MPV, '--script=' + PROBE_BILINGUAL_LAYOUT,
         '--sub-font=Noto Sans CJK SC',
@@ -1412,6 +1428,16 @@ def main():
         'bl-natural-jp-fontsize-override', 'bl-natural-outline-preset-capped',
         'bl-natural-chinese-above-japanese',
     ), env_extra={'SUBSTYLE_BL_MODE': 'natural'}, fixture=bl_natural_fixture)
+    for p in (STATE_FILE, PRESET_FILE):
+        if os.path.exists(p):
+            os.remove(p)
+    # 轮次四（layered）：中文 Layer=1 / 日文 Layer=0，libass 不碰撞重排，
+    # 必须保留字幕组原生 MarginV 与 JP 原字号（首次自动套预设间距=原版）。
+    run_bl('layered', 'layered', 'bilingual-layered-log.txt', (
+        'bl-layered-no-cn-margin-override', 'bl-layered-no-jp-margin-override',
+        'bl-layered-no-jp-fontsize-override',
+        'bl-layered-chinese-above-japanese-tight',
+    ), env_extra={'SUBSTYLE_BL_MODE': 'layered'}, fixture=bl_layered_fixture)
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
             os.remove(p)

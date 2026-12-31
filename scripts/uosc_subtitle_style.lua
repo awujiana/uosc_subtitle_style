@@ -1,5 +1,5 @@
 ---- uosc_subtitle_style.lua —— 内封字幕样式快速切换（uosc 菜单）
--- @version: 1.0.19
+-- @version: 1.0.20
 -- ⚠ 上面这行版本标记由 script-modules/updater.lua 读取，用来判定本地版本：
 --   本地 >= 远端时不更新、绝不降级。改动功能时请同步递增版本号，否则
 --   自更新会认为本地仍是旧版（或误判成同版本反复「已更新」）。
@@ -263,6 +263,11 @@ local runtime = {
     -- 已能把中文顶到日文上方并保持字幕组原本的紧贴行距；此时不再写 MarginV
     -- 覆盖（否则会把行距强制拉大），只保留 JP 字号缩小与描边封顶。
     single_natural_order = false,
+    -- v1.0.19 真机实证：内封双语常把中文事件放更高 Layer（CN=1 / JP=0），
+    -- libass 不把不同 Layer 的事件做碰撞重排，字幕组原生 MarginV（CN50/JP10）
+    -- 已得到中文在上、日文在下的紧贴行距；此时若再写 MarginV/缩小 JP 字号
+    -- 反而把两行拉宽。检测到不同 Layer 后完全保留原版几何（只保留描边封顶）。
+    single_layered_native = false,
 }
 
 --------------------------------------------------------------------
@@ -1041,6 +1046,18 @@ local function single_language_style_entries()
     end
     local margins = {}
     local entries = {}
+    if runtime.single_layered_native then
+        local styled = {cn}
+        if by_lang.jp then styled[#styled + 1] = by_lang.jp end
+        if by_lang.en then styled[#styled + 1] = by_lang.en end
+        for _, style in ipairs(styled) do
+            local outline, capped = single_outline(style)
+            if capped then
+                entries[#entries + 1] = string.format('%s.Outline=%g', style.name, outline)
+            end
+        end
+        return entries
+    end
     -- 日文事件在前时 libass 会把后到的中文自动顶到日文上方：保留字幕组原生
     -- MarginV 即可得到紧贴行距，再写更大的 MarginV 反而把两行拉宽。
     local natural_order = runtime.single_natural_order and by_lang.jp and not by_lang.en
@@ -3674,6 +3691,52 @@ end
 local function ass_note_text(val)
     if type(val) ~= 'string' or val == '' then return end
     if bilingual_text_seen(val) then preserve_bilingual_now() end
+    -- 从 sub-text/ass-full 的原始 Dialogue 行判断中文/日文事件 Layer 是否不同：
+    -- 不同 Layer 时 libass 不做碰撞重排，原生 MarginV 已是字幕组设计好的紧贴
+    -- 排版，不再套用 single_style 的 MarginV / JP 字号覆盖。
+    if not runtime.single_layered_native then
+        local full = mp.get_property('sub-text/ass-full')
+        if type(full) == 'string' and full ~= '' then
+            local cn_layers, jp_layers = {}, {}
+            local function add_layers(set, key, layer_text)
+                set[key] = set[key] or {}
+                set[key][tonumber(layer_text) or 0] = true
+            end
+            for line in full:gmatch('[^\r\n]+') do
+                local layer_text, style_name = line:match(
+                    '^%s*Dialogue:%s*([^,]+),[^,]*,[^,]*,([^,]*),')
+                if layer_text and style_name then
+                    local hint = ass_style_lang_hint(style_name)
+                    if hint == 'cn' then
+                        add_layers(cn_layers, 'cn', layer_text)
+                    elseif hint == 'jp' or hint == 'en' then
+                        add_layers(jp_layers, hint, layer_text)
+                    end
+                end
+            end
+            local layered = false
+            local upper = cn_layers.cn
+            if upper then
+                for _, lower_set in pairs(jp_layers) do
+                    local has_upper = false
+                    for layer_value in pairs(upper) do
+                        if lower_set[layer_value] then has_upper = true; break end
+                    end
+                    if not has_upper and next(lower_set) then layered = true; break end
+                end
+            end
+            if layered then
+                runtime.single_layered_native = true
+                runtime.single_natural_order = false
+                if bilingual_preserve then
+                    apply_all(false)
+                    nudge_reconfigure()
+                else
+                    preserve_bilingual_now()
+                end
+            end
+        end
+    end
     -- 观察当前对白两行的顺序：首行是日文/英文、末行是中文时，libass 的原生
     -- 碰撞避让已能把中文放到日文上方并保持紧贴行距（字幕组原始排版），
     -- 此时 single_style 不再写 MarginV，避免把行距强制拉大。
@@ -3781,6 +3844,7 @@ mp.register_event('end-file', function()
     single_style.managed_keys = {}
     single_style.released = false
     runtime.single_natural_order = false
+    runtime.single_layered_native = false
 end)
 
 -- 启动即应用一次：让 style-overrides 列表在任何字幕轨初始化**之前**就位
@@ -3795,6 +3859,7 @@ mp.register_event('file-loaded', function()
     bilingual_preserve = false
     single_style.released = false
     runtime.single_natural_order = false
+    runtime.single_layered_native = false
     -- 自动预设只对彩色字幕生效，不跨文件泄漏：先清除上个文件由「彩色检测」写入的
     -- 样式（auto=true），使新文件从「字幕原样」起；随后 run_inspect 若判定彩色再套用。
     -- 附带好处：清除后内封字幕的像素检测能看到原配色，不被上一处 force+白字干扰而漏检。

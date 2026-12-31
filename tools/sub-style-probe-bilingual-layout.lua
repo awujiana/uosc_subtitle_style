@@ -190,6 +190,66 @@ local function run_natural_mode()
 end
 
 ----------------------------------------------------------------
+-- layered 模式：中文事件 Layer=1、日文 Layer=0；libass 不碰撞重排，
+-- 必须完全保留字幕组原生 MarginV 与 JP 原字号（与恢复原版后一致）。
+----------------------------------------------------------------
+local function run_layered_mode()
+    record('bl-layered-no-cn-margin-override',
+        override_value('Dial-CN.MarginV') == nil,
+        tostring(override_value('Dial-CN.MarginV')))
+    record('bl-layered-no-jp-margin-override',
+        override_value('Dial-JP.MarginV') == nil,
+        tostring(override_value('Dial-JP.MarginV')))
+    record('bl-layered-no-jp-fontsize-override',
+        override_value('Dial-JP.Fontsize') == nil,
+        tostring(override_value('Dial-JP.Fontsize')))
+    local s = stats('layered')
+    if not s then
+        record('bl-layered-frame-available', false, 'missing screenshot')
+        finish()
+        return
+    end
+    -- 原版行距很紧，低分辨率下黑色描边会让差分带连成一条；改按白色字芯
+    -- （RGB 都 >225）分带，验证中文在上、日文在下且保持紧贴。
+    local ok_shot, shot = pcall(mp.command_native, {'screenshot-raw', 'subtitles'})
+    if not ok_shot or type(shot) ~= 'table' or not shot.data then
+        record('bl-layered-white-bands', false, 'no raw subtitles frame')
+        finish()
+        return
+    end
+    local w, h, stride, data = shot.w, shot.h, shot.stride, shot.data
+    local occupied = {}
+    for y = math.floor(h * 0.6), h - 1 do
+        local nw = 0
+        for x = 0, w - 1 do
+            local i = y * stride + x * 4 + 1
+            local bb, gg, rr = data:byte(i, i + 2)
+            if rr > 225 and gg > 225 and bb > 225 then nw = nw + 1 end
+        end
+        if nw >= 3 then occupied[#occupied + 1] = y end
+    end
+    local bands = {}
+    for _, y in ipairs(occupied) do
+        local band = bands[#bands]
+        if not band or y > band.y1 + 1 then
+            bands[#bands + 1] = {y0 = y, y1 = y}
+        else
+            band.y1 = y
+        end
+    end
+    local cn_band, jp_band = bands[1], bands[#bands]
+    local gap = (cn_band and jp_band) and (jp_band.y0 - cn_band.y1 - 1) or -1
+    record('bl-layered-chinese-above-japanese-tight',
+        #bands >= 2 and cn_band and jp_band and cn_band.y0 < jp_band.y0
+        and gap >= 1 and gap <= 12,
+        string.format('white_bands=%d cn=%s jp=%s gap=%d', #bands,
+            cn_band and string.format('%d..%d', cn_band.y0, cn_band.y1) or 'nil',
+            jp_band and string.format('%d..%d', jp_band.y0, jp_band.y1) or 'nil',
+            gap))
+    finish()
+end
+
+----------------------------------------------------------------
 -- layout 模式：无状态，重载对照像素判据。
 ----------------------------------------------------------------
 local function check_layout(original, arranged)
@@ -273,6 +333,10 @@ mp.register_event('file-loaded', function()
     end
     if MODE == 'natural' then
         after(4.5, run_natural_mode)
+        return
+    end
+    if MODE == 'layered' then
+        after(4.5, run_layered_mode)
         return
     end
     loaded_files = loaded_files + 1

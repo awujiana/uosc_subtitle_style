@@ -4021,6 +4021,20 @@ do
         and override64('Dial-JP', 'MarginV') == 10,
         tostring(override64('Dial-CN', 'MarginV')))
     restore64o()
+    -- 真实内封双语常把中文事件放更高 Layer（CN=1/JP=0）：libass 不做碰撞重排，
+    -- 原版 MarginV 已是紧贴排版，不得再写 MarginV / 缩小 JP 字号。
+    local restore64l = setup64(ASS64)
+    env.props['sub-text/ass-full'] =
+        'Dialogue: 1,0:00:00.00,9:59:59.00,Dial-CN,,0000,0000,0000,,中文对白\n'
+        .. 'Dialogue: 0,0:00:00.00,9:59:59.00,Dial-JP,,0000,0000,0000,,日本語の対白'
+    fire_prop('sub-text', '中文对白\n日本語の対白')
+    check('t64-layered-native-keeps-original-geometry',
+        override64('Dial-CN', 'MarginV') == nil
+        and override64('Dial-JP', 'MarginV') == nil
+        and override64('Dial-JP', 'Fontsize') == nil
+        and override64('Dial-CN', 'Outline') == 3,
+        table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+    restore64l()
 end)()
 end
 
