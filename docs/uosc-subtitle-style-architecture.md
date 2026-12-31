@@ -1806,3 +1806,16 @@ v1.0.23 的 eager 路径能保住第一句，但以「套用瞬间回跳句龄 �
 | 实现 | `runtime.ass_header_preset_info(header)` 按 `[V4+ Styles]` 的 Format 列解析 `PrimaryColour` / `OutlineColour`（`&HAABBGGRR` → `#RRGGBB`），只取底部对齐主对白 Style（`main_dialogue_lang_hint`，非对白判定抽到 `runtime.non_dialogue_ass_style`），复用 `is_colored_hex` / `needs_preset` 判据；`reapply_ass_track` 在首个头分支提前 `apply_preset(true,true)` + `inspect_done=true` + 左上角报告。状态/函数挂 `runtime` 表，不新增主 chunk 顶层 local（LuaJIT 200 locals 上限） |
 | 单测 | `early-preapply-*` 9 条：流上提前写 `PrimaryColour=&H00FFFFFF` / `OutlineColour=&H00000000` 且无 seek/二次检测 / 标准黑白不套 / 本地 / 外挂 / 双轨 / 迟到头跳过；总 **556 条全绿** |
 | 真机对照 | 冷启动（清空持久化 state）首句 `pt=3.587`：关闭自动预设 `white=3027 black=0 graypurple=3530`；v1.0.24 `white=2924 black=3743 graypurple=261`；`[SLG]` 只有加载期 `EARLY-PREAPPLY` + `WRITE(immediate)`，无 `EAGER-WRITE` / `REDISPLAY-SEEK`。E2E 15 组 **374 条 PASS / 0 FAIL** |
+
+### 26.13 v1.0.25：加载期预判的两个初次启动回归（原生几何 + 静默报告）
+
+v1.0.24 上线后用户三图对照发现两处回归：正确套用版与原片版都保持字幕组原生紧贴行距/日文字号，而错误版出现「高间距 + 更小的日语字幕」（`Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44`），且左上角报告与 uosc_danmaku 启动提示重叠串行。
+
+| 项 | 内容 |
+| --- | --- |
+| 几何回归根因 | 预判发生在首句 `sub-text/ass-full` 之前，`single_layered_native` / `single_natural_order` 尚未判定，`single_language_style_entries()` 按默认分支写显式叠层；流上首句的清理写入又被 v1.0.22 门禁推迟到空档，错误几何跨句残留 |
+| 修复 | 新增 `runtime.single_geometry_unknown`：预判期置 true，首句 `ass_note_text` / `style_list_reset` 复位；`single_language_style_entries()` 在该窗口返回 `{}`，解码器 init 只拿原生 ASS 几何 + 配色覆盖 |
+| 报告撞字根因 | 预判 `pt≈0.2` 弹 6s 左上 `ass-events` 报告，uosc_danmaku 同时弹 3s「匹配内容 / 弹幕加载完成」提示，两者 `n7` 同位置互相覆盖 |
+| 修复 | 加载期无感预判不弹报告（`runtime.last_report_show=false`）；保留 `[SLG] EARLY-PREAPPLY` 调试与 API 快照 |
+| 竞态守卫 | `runtime.early_preapply_active` 期间禁止 eager seek（首句竞态到达走门禁挂起）；`sid=auto→1` 初始解析不触发 `reinspect_track()`，避免定位起播撤销预判并重检 eager seek |
+| 验证 | 单测 **557 条全绿**（新增 `early-preapply-no-layout-override` / `early-preapply-no-osd-report`）；真实流冷启动与 `--start=19` 样式表只剩 `PrimaryColour=&H00FFFFFF \| OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` / `EAGER-WRITE` / `REDISPLAY-SEEK`，截图像素几何与原片紧贴排版一致 |

@@ -5,6 +5,10 @@
 
 ## [未发布]
 
+### 修复
+
+- **v1.0.25 修复 v1.0.24 加载期预判在初次启动时引入的两个回归**：用户三图对照实证（正确套用版 / 错误版 / 原片版）：① **双语行距与日文字号错误**——v1.0.24 的 ASS 头预判在首句 `sub-text/ass-full` 到达之前调用 `apply_all`，`single_layered_native` / `single_natural_order` 尚未建立，`single_language_style_entries()` 写出显式 `Dial-CN.MarginV=62` / `Dial-JP.MarginV=10` / `Dial-JP.Fontsize=44` 叠层，把原版紧贴排版改成更大的中文间距 + 被缩小的日文；流上首句的清理写入又被 v1.0.22 门禁推迟到空档，导致首句乃至整段保持错误几何。现新增 `runtime.single_geometry_unknown`（预判期置 true，首句 `ass_note_text` 或换文件复位），`single_language_style_entries()` 在此窗口直接返回 `{}`，解码器 init 直接用原生 ASS 几何，只写 `PrimaryColour` / `OutlineColour` 配色。② **左上角报告与弹幕启动提示撞字串行**——预判在 `pt≈0.2` 弹 6s 报告，正好与 uosc_danmaku 的 3s「匹配内容 / 弹幕加载完成」共用 `n7` 左上 `ass-events` overlay，两行文字互相覆盖。现加载期无感预判不弹报告（`runtime.last_report_show=false`），结果直接体现在第一句画面上，排查用 `SUBSTYLE_GATE_DEBUG=1` / API 快照。另补两条竞态守卫：预判期 `runtime.early_preapply_active` 禁止 eager seek（首句竞态到达改走门禁挂起）；`sid=auto→1` 初始解析（`runtime.early_preapplied` + `runtime.initial_sid_resolved`）不触发 `reinspect_track()` 撤销自动预设重检，避免定位起播时无谓回跳。单测新增 `early-preapply-no-layout-override` / `early-preapply-no-osd-report` 并把 `sid` 解析纳入 `early-preapply-no-late-inspect`，总 **557 条全绿**；真实流冷启动与 `--start=19` 定位起播样式表均只剩 `PrimaryColour=&H00FFFFFF | OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` / `EAGER-WRITE` / `REDISPLAY-SEEK`，几何与原片紧贴排版一致。
+
 ### 新增
 
 - **v1.0.24 流媒体加载期 ASS 头预判（early preapply，消除 v1.0.23 回跳代价）**：用户追问「还有没有更好的解法」。真机探针证实 `sub-ass-extradata` 在真实 torrserver 流 `pt=0`（首句 `pt=3.378`）即带齐 `[V4+ Styles]` 的 `PrimaryColour` / `OutlineColour`（`Dial-CN` = `&H00FFFFFF` + `&H0043424A` 白字灰紫描边），无需等第一句像素、无需句中重建 + 回退 seek。新增 `runtime.ass_header_preset_info()`：解析 `[V4+ Styles]` 的 Format/Style 颜色（ASS `&HAABBGGRR` → `#RRGGBB`），只取底部对齐的主对白 Style（`main_dialogue_lang_hint` / `runtime.non_dialogue_ass_style` 排除 Top / Staff / Sign / Title / OP / ED / IN 等非对白配色），复用 `needs_preset` / `is_colored_hex` / `is_white_with_nonblack_outline` 既有判据；仅在「网络流 ∧ 内封 ASS ∧ 首个头 ∧ `not style_list_busy()` ∧ 明确需要转黑白」时于 `reapply_ass_track` 中提前 `apply_preset(true, true)` 并置 `inspect_done=true`，样式表在解码器 init 之前就位。标准黑白头、本地文件、外挂字幕、双轨跳过、迟到头与内联 `\1c` 彩字一律回退原像素检测 + v1.0.22 门禁 / v1.0.23 eager。单测新增 `early-preapply-*` 9 条（流上白字灰紫头提前写色且无 seek/二次检测 / 标准黑白不套 / 本地跳过 / 外挂跳过 / 双轨跳过 / 迟到头跳过）；真实流冷启动对照：首句 `pt=3.587` 由原「白字 + 灰紫描边（graypurple=3530, black=0）」变为「白字 + 纯黑描边（black=3743, graypurple=261）」，`[SLG]` 无 `EAGER-WRITE` / `REDISPLAY-SEEK`，零播放位置回跳。
@@ -20,7 +24,7 @@
 
 ### 验证
 
-- 单测 **556 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
+- 单测 **557 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
 
 ## [1.0.20] - 2026-12-31
 
