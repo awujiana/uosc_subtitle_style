@@ -3886,13 +3886,14 @@ local function override64(style_name, param)
     return nil
 end
 
-local function setup64(header, options, state)
+local function setup64(header, options, state, preset_content)
     local restore = fresh_script_env()
     if state then
         env.vfs[STATE_PATH] = '{"version":2,"target":"main",'
             .. '"main":{"pos":100,"scale":1,"font":"Noto Sans CJK SC"},'
             .. '"sec":{"pos":0,"scale":1}}'
     end
+    if preset_content then env.vfs[PRESET_PATH] = preset_content end
     set_tracks(false)
     env.props['sid'] = 1
     env.props['track-list'] = {{type = 'sub', id = 1, title = '简日双语'}}
@@ -4034,7 +4035,38 @@ do
         and override64('Dial-JP', 'Fontsize') == nil
         and override64('Dial-CN', 'Outline') == 3,
         table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+    -- v1.0.21：用户选择「旧版宽松」行距预设后，分层事件也走显式叠层，
+    -- 并保存到 preset.json 供后续自动套用。
+    env.messages['single-spacing']('legacy')
+    check('t64-layered-legacy-preset-stacks-spacing',
+        override64('Dial-CN', 'MarginV') == want_cn_margin
+        and override64('Dial-JP', 'MarginV') == 10
+        and override64('Dial-JP', 'Fontsize') == 44,
+        table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+    check('t64-layered-legacy-preset-persisted',
+        (env.vfs[PRESET_PATH] or ''):find('"single_spacing":"legacy"', 1, true) ~= nil,
+        env.vfs[PRESET_PATH])
+    local legacy_preset_cache = env.vfs[PRESET_PATH]
+    -- 选回原版紧贴：立即清掉显式叠层覆盖并保存。
+    env.messages['single-spacing']('native')
+    check('t64-spacing-preset-native-clears-stack',
+        override64('Dial-CN', 'MarginV') == nil
+        and override64('Dial-JP', 'MarginV') == nil
+        and override64('Dial-JP', 'Fontsize') == nil
+        and (env.vfs[PRESET_PATH] or ''):find('"single_spacing":"native"', 1, true) ~= nil,
+        table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
     restore64l()
+    -- 模拟重启读取已保存的旧版宽松预设：新进程第一次自动套用即采用它。
+    local restore64lr = setup64(ASS64, nil, nil, legacy_preset_cache)
+    env.props['sub-text/ass-full'] =
+        'Dialogue: 1,0:00:00.00,9:59:59.00,Dial-CN,,0000,0000,0000,,中文对白\n'
+        .. 'Dialogue: 0,0:00:00.00,9:59:59.00,Dial-JP,,0000,0000,0000,,日本語の対白'
+    fire_prop('sub-text', '中文对白\n日本語の対白')
+    check('t64-legacy-spacing-preset-reloaded',
+        override64('Dial-CN', 'MarginV') == want_cn_margin
+        and override64('Dial-JP', 'Fontsize') == 44,
+        table.concat(env.props['sub-ass-style-overrides'] or {}, ','))
+    restore64lr()
 end)()
 end
 

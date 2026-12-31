@@ -5,6 +5,16 @@
 
 ## [未发布]
 
+### 新增
+
+- **双语行距预设可选择并持久生效**：菜单新增「双语行距预设：原版紧贴 / 旧版宽松」，选择后写入 `uosc-subtitle-style-preset.json` 的 `single_spacing`（默认 `native`），此后自动套用统一按所选预设排版；`legacy` 恢复之前的显式叠层 `MarginV` + 缩小日文字号（分层事件下 `CN.MarginV=62 / JP.Fontsize=44`），`native` 恢复原版紧贴。新增 `single-spacing native|legacy` 消息（立即重应用并保存）、API 快照 `preset.single_spacing` 与白名单入口；单测新增 4 条（立即生效 / 落盘 / 切回清理 / 重启重载），真机 `layered` 轮新增 2 条断言验证选择旧版预设后写入叠层并持久化。
+
+### 验证
+
+- 单测 **529 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）。
+
+## [1.0.20] - 2026-12-31
+
 ### 修复
 
 - **首次自动套预设上下间距仍比恢复原版后大**：真机实际片源（简日双语内封 ASS）把 CN 事件写在 Layer 1、JP 写在 Layer 0，libass 对跨层事件不做碰撞重排，原版靠 Style 自带 `MarginV`（CN50/JP10）紧贴显示；旧逻辑只看 `sub-text` 行顺序，而该片源 `sub-text` 首行是中文，未命中 natural-order 分支，仍然写 `Dial-CN.MarginV=62` / `Dial-JP.Fontsize=44` 把两行拉开。现在解析 `sub-text/ass-full` 的 `Dialogue:` 层号，CN 与 JP/EN 所在层不相交时置 `runtime.single_layered_native=true`，只保留 `>3` 的描边封顶，不写任何 `MarginV` / `Dial-JP.Fontsize`，恢复原版紧贴间距；新增单测 `t64-layered-native-keeps-original-geometry` 与 E2E layered 轮（无 MarginV / 无 JP Fontsize / 白字分带 CN 在上紧贴）。

@@ -105,6 +105,7 @@ local raw = mp.get_property_native('user-data/uosc_subtitle_style/state')
 | `preset.outline` / `size` | number? | 预设描边 / 字号 |
 | `preset.font` | string? | 预设字体 |
 | `preset.bold` | boolean? | 预设粗体 |
+| `preset.single_spacing` | string | 双语行距预设：`native`（原版紧贴）/ `legacy`（旧版宽松），持久化到 preset 缓存 |
 
 ## 4. 通道二：请求-响应
 
@@ -159,8 +160,8 @@ script-message-to uosc_subtitle_style api my_script c1 call nudge -5
 
 - **`async=true`**：先回复「已派发」，动作随后执行。要观察结果请订阅 §2 的 `state` 广播，
   不要在收到回复时假设属性已经变化。
-- 白名单含 30 个入口（菜单/位置/缩放/字号/颜色/预设/黑边/检测等，v1.0.11 新增
-  `ass-pos-shift-toggle` 与 `report-toggle`），完整列表用 `list-actions` 动态获取；
+- 白名单含 31 个入口（菜单/位置/缩放/字号/颜色/预设/黑边/检测等，v1.0.11 新增
+  `ass-pos-shift-toggle` 与 `report-toggle`，v1.0.21 新增 `single-spacing`），完整列表用 `list-actions` 动态获取；
   **刻意不含 `api` 与 `uosc-version`**，防止外部脚本递归进入 API 通道或伪造 uosc 可用性。
 - 参数原样转发，校验由原生入口负责。
 

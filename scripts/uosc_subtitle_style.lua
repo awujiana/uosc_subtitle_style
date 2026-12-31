@@ -1,5 +1,5 @@
 ---- uosc_subtitle_style.lua —— 内封字幕样式快速切换（uosc 菜单）
--- @version: 1.0.20
+-- @version: 1.0.21
 -- ⚠ 上面这行版本标记由 script-modules/updater.lua 读取，用来判定本地版本：
 --   本地 >= 远端时不更新、绝不降级。改动功能时请同步递增版本号，否则
 --   自更新会认为本地仍是旧版（或误判成同版本反复「已更新」）。
@@ -583,6 +583,9 @@ local layout = nil
 -- 双轨交给 mpv 原生 sub-pos/scale；单轨禁止全局 Fontsize/PlayResY 压平，
 -- v1.0.18 起只允许 single_style 对已识别的 CN/EN/JP 主对白 Style 定向覆盖。
 local bilingual_preserve = false
+-- 前向声明：single_language_style_entries 需要读取用户的「双语行距预设」
+-- （preset.single_spacing = native / legacy），preset 实例在预设区才初始化。
+local preset
 -- v1.0.18：单轨双语的按 Style 排版。用户手动改位置/缩放后本文件内让位；
 -- 与双轨 layout 分开，避免把布局值误写进 sub-scale。
 -- v1.0.18：行距自适应用参数。libass 的行盒碰撞阈值实测 = 下排字号 + 2×描边
@@ -1046,7 +1049,11 @@ local function single_language_style_entries()
     end
     local margins = {}
     local entries = {}
-    if runtime.single_layered_native then
+    -- v1.0.21：用户可在菜单选择「双语行距预设」。native（默认）保留字幕组
+    -- 原生紧贴几何；legacy 则显式叠层（此前的上下间距），选择后随 preset.json
+    -- 持久化，后续自动套用同样生效。
+    local legacy_spacing = preset and preset.single_spacing == 'legacy'
+    if runtime.single_layered_native and not legacy_spacing then
         local styled = {cn}
         if by_lang.jp then styled[#styled + 1] = by_lang.jp end
         if by_lang.en then styled[#styled + 1] = by_lang.en end
@@ -1060,7 +1067,8 @@ local function single_language_style_entries()
     end
     -- 日文事件在前时 libass 会把后到的中文自动顶到日文上方：保留字幕组原生
     -- MarginV 即可得到紧贴行距，再写更大的 MarginV 反而把两行拉宽。
-    local natural_order = runtime.single_natural_order and by_lang.jp and not by_lang.en
+    local natural_order = runtime.single_natural_order and by_lang.jp
+        and not by_lang.en and not legacy_spacing
     if not natural_order then
         local bottom_margin = bottom.margin_v or 0
         local cursor_margin = bottom_margin
@@ -2451,10 +2459,11 @@ local function preset_from_options()
         font = (o.preset_font ~= '' and o.preset_font) or nil,
         size = (o.preset_size > 0 and o.preset_size) or nil,
         bold = (o.preset_bold == 'on' and true) or (o.preset_bold == 'off' and false) or nil,
+        single_spacing = 'native',
     }
 end
 
-local preset = preset_from_options()
+preset = preset_from_options()
 local preset_factory = preset_from_options()
 
 -- 前向声明：全轨枚举 / 标准黑白判定的实现放在后面的「样式检测」区，
@@ -2500,6 +2509,9 @@ local function load_preset()
     if type(data.font) == 'string' and data.font ~= '' then preset.font = data.font end
     if type(data.size) == 'number' and data.size > 0 then preset.size = data.size end
     if type(data.bold) == 'boolean' then preset.bold = data.bold end
+    if data.single_spacing == 'legacy' or data.single_spacing == 'native' then
+        preset.single_spacing = data.single_spacing
+    end
 end
 
 local function save_preset()
@@ -3164,6 +3176,23 @@ local function build_items()
     end
 
     items[#items + 1] = section('预设样式（载入时自动套用）')
+    local spacing_legacy = preset.single_spacing == 'legacy'
+    items[#items + 1] = {
+        title = '双语行距预设：原版紧贴',
+        hint = not spacing_legacy and '已选择：保留字幕组原生 MarginV，中/日紧贴'
+            or '选择后此后自动套用原版紧贴行距',
+        icon = not spacing_legacy and 'check_box' or 'check_box_outline_blank',
+        value = 'script-message-to uosc_subtitle_style single-spacing native',
+        active = not spacing_legacy,
+    }
+    items[#items + 1] = {
+        title = '双语行距预设：旧版宽松',
+        hint = spacing_legacy and '已选择：显式叠层 MarginV，此前自动预设的较大上下间距'
+            or '选择后此后自动套用此前的较大上下间距',
+        icon = spacing_legacy and 'check_box' or 'check_box_outline_blank',
+        value = 'script-message-to uosc_subtitle_style single-spacing legacy',
+        active = spacing_legacy,
+    }
     items[#items + 1] = {
         title = '套用预设样式', hint = string.format('%s / 描边 %s / 粗细 %g',
             preset.color, preset.outline_color, preset.outline), icon = 'auto_fix_high',
@@ -3520,6 +3549,16 @@ mp.register_script_message('color', function(...)
     if v == '' or v == 'reset' then set_color(nil) else set_color(v) end
 end)
 mp.register_script_message('preset-apply', function() apply_preset(false, false) end)
+mp.register_script_message('single-spacing', function(mode)
+    mode = tostring(mode or ''):lower()
+    if mode ~= 'legacy' and mode ~= 'native' then mode = 'native' end
+    preset.single_spacing = mode
+    save_preset()
+    apply_all(true, true)
+    if refresh_menu then refresh_menu() end
+    flash(mode == 'legacy' and '双语行距预设：旧版宽松（已保存，此后自动套用）'
+        or '双语行距预设：原版紧贴（已保存，此后自动套用）')
+end)
 mp.register_script_message('preset-save', function()
     local t = cur()
     preset.color = t.color or preset.color
@@ -3974,6 +4013,7 @@ local API_CALLS = {
     ['bold'] = true, ['outline'] = true, ['outline-color'] = true,
     ['color'] = true, ['preset-apply'] = true, ['preset-save'] = true,
     ['preset-reset'] = true, ['preset-toggle-colored'] = true,
+    ['single-spacing'] = true,
     ['preset-toggle-dual'] = true, ['preset-toggle-enabled'] = true,
     ['toggle-gray'] = true, ['toggle-all'] = true,
     ['letterbox-toggle'] = true, ['letterbox-refresh'] = true,
@@ -4037,7 +4077,8 @@ local function api_snapshot()
                   skip_dual = preset.skip_dual, color = preset.color,
                   outline_color = preset.outline_color,
                   outline = preset.outline, font = preset.font,
-                  size = preset.size, bold = preset.bold},
+                  size = preset.size, bold = preset.bold,
+                  single_spacing = preset.single_spacing},
     }
 end
 

@@ -246,7 +246,25 @@ local function run_layered_mode()
             cn_band and string.format('%d..%d', cn_band.y0, cn_band.y1) or 'nil',
             jp_band and string.format('%d..%d', jp_band.y0, jp_band.y1) or 'nil',
             gap))
-    finish()
+    -- v1.0.21：选择「旧版宽松」行距预设，应立即写入显式叠层并持久保存。
+    cmd('single-spacing legacy')
+    after(1.0, function()
+        record('bl-layered-legacy-preset-stacks-spacing',
+            override_value('Dial-CN.MarginV') ~= nil
+            and override_value('Dial-JP.Fontsize') == 44,
+            string.format('CN.MarginV=%s JP.Fontsize=%s',
+                tostring(override_value('Dial-CN.MarginV')),
+                tostring(override_value('Dial-JP.Fontsize'))))
+        local preset_path = mp.command_native(
+            {'expand-path', '~~/uosc-subtitle-style-preset.json'})
+        local f = preset_path and io.open(preset_path, 'rb')
+        local content = f and f:read('*a') or ''
+        if f then f:close() end
+        record('bl-layered-legacy-preset-saved',
+            content:find('"single_spacing":"legacy"', 1, true) ~= nil,
+            content)
+        finish()
+    end)
 end
 
 ----------------------------------------------------------------

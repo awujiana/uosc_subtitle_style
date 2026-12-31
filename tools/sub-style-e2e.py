@@ -1437,6 +1437,8 @@ def main():
         'bl-layered-no-cn-margin-override', 'bl-layered-no-jp-margin-override',
         'bl-layered-no-jp-fontsize-override',
         'bl-layered-chinese-above-japanese-tight',
+        'bl-layered-legacy-preset-stacks-spacing',
+        'bl-layered-legacy-preset-saved',
     ), env_extra={'SUBSTYLE_BL_MODE': 'layered'}, fixture=bl_layered_fixture)
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
