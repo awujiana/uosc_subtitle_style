@@ -7,6 +7,10 @@
 
 ### 修复
 
+- **v1.0.26 断点续播 / 定位起播时自动预设「没有变化」**：生产配置 `save-position-on-quit=yes` + `watch-later-options=start,vid,aid,sid` 恢复起点（实测 `start=20.32, sid=1`）时，`sub-ass-extradata` 与首句字幕几乎同时到达。v1.0.25 加载期预判把配色写入交给 `style_list_write`，因已进句中被门禁挂起到空档（或写得稍早时解码器重建与 CN/JP 字幕包投递撞车，只找回日文、中字整句丢失），当前句保持原灰紫描边 `#4A4243`、黑描边几乎为 0 —— 真机复现用户报障。现给预判加硬边界 **仅 `playback-time ≤ 1.0` 且未进句中**（真正冷启动窗口）：续播 / 定位起播一律跳过预判，交回原像素检测 + v1.0.23 eager 回退 seek 重 demux 找回整句；若预判调用期内首句竞态到达产生 `style_list_pending`，立即清空挂起值并调用 `style_list_eager_write(pending)` 走 eager，绝不静默挂起。单测新增 `early-preapply-resume-not-early`（pt=20.3 且 sub-text 空时不预判、不挂起、不 seek），总 **558 条全绿**；真实流断点续播验证：1.2s 后检测链 EAGER-WRITE + REDISPLAY-SEEK，`PrimaryColour=&H00FFFFFF | OutlineColour=&H00000000` 生效，双语完整、原生紧贴几何。
+
+
+
 - **v1.0.25 修复 v1.0.24 加载期预判在初次启动时引入的两个回归**：用户三图对照实证（正确套用版 / 错误版 / 原片版）：① **双语行距与日文字号错误**——v1.0.24 的 ASS 头预判在首句 `sub-text/ass-full` 到达之前调用 `apply_all`，`single_layered_native` / `single_natural_order` 尚未建立，`single_language_style_entries()` 写出显式 `Dial-CN.MarginV=62` / `Dial-JP.MarginV=10` / `Dial-JP.Fontsize=44` 叠层，把原版紧贴排版改成更大的中文间距 + 被缩小的日文；流上首句的清理写入又被 v1.0.22 门禁推迟到空档，导致首句乃至整段保持错误几何。现新增 `runtime.single_geometry_unknown`（预判期置 true，首句 `ass_note_text` 或换文件复位），`single_language_style_entries()` 在此窗口直接返回 `{}`，解码器 init 直接用原生 ASS 几何，只写 `PrimaryColour` / `OutlineColour` 配色。② **左上角报告与弹幕启动提示撞字串行**——预判在 `pt≈0.2` 弹 6s 报告，正好与 uosc_danmaku 的 3s「匹配内容 / 弹幕加载完成」共用 `n7` 左上 `ass-events` overlay，两行文字互相覆盖。现加载期无感预判不弹报告（`runtime.last_report_show=false`），结果直接体现在第一句画面上，排查用 `SUBSTYLE_GATE_DEBUG=1` / API 快照。另补两条竞态守卫：预判期 `runtime.early_preapply_active` 禁止 eager seek（首句竞态到达改走门禁挂起）；`sid=auto→1` 初始解析（`runtime.early_preapplied` + `runtime.initial_sid_resolved`）不触发 `reinspect_track()` 撤销自动预设重检，避免定位起播时无谓回跳。单测新增 `early-preapply-no-layout-override` / `early-preapply-no-osd-report` 并把 `sid` 解析纳入 `early-preapply-no-late-inspect`，总 **557 条全绿**；真实流冷启动与 `--start=19` 定位起播样式表均只剩 `PrimaryColour=&H00FFFFFF | OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` / `EAGER-WRITE` / `REDISPLAY-SEEK`，几何与原片紧贴排版一致。
 
 ### 新增
@@ -24,7 +28,7 @@
 
 ### 验证
 
-- 单测 **557 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
+- 单测 **558 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
 
 ## [1.0.20] - 2026-12-31
 

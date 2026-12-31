@@ -1819,3 +1819,14 @@ v1.0.24 上线后用户三图对照发现两处回归：正确套用版与原片
 | 修复 | 加载期无感预判不弹报告（`runtime.last_report_show=false`）；保留 `[SLG] EARLY-PREAPPLY` 调试与 API 快照 |
 | 竞态守卫 | `runtime.early_preapply_active` 期间禁止 eager seek（首句竞态到达走门禁挂起）；`sid=auto→1` 初始解析不触发 `reinspect_track()`，避免定位起播撤销预判并重检 eager seek |
 | 验证 | 单测 **557 条全绿**（新增 `early-preapply-no-layout-override` / `early-preapply-no-osd-report`）；真实流冷启动与 `--start=19` 样式表只剩 `PrimaryColour=&H00FFFFFF \| OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` / `EAGER-WRITE` / `REDISPLAY-SEEK`，截图像素几何与原片紧贴排版一致 |
+
+### 26.14 v1.0.26：冷启动窗口硬边界（断点续播自动预设不生效）
+
+生产配置 `save-position-on-quit=yes` + `watch-later-options=start,vid,aid,sid` 让重开文件直接恢复到上次位置（实测 `start=20.32, sid=1`）。此时 `sub-ass-extradata` 到达时首句已在同一时刻 demux，v1.0.25 预判的配色写入要么被写入门挂起等空档（当前句「没变化」），要么重建撞上 CN/JP 包投递只剩日文行。
+
+| 项 | 内容 |
+| --- | --- |
+| 根因 | 加载期零 seek 预判成立的前提是「解码器 init 时尚无任何字幕包被消费」；冷启动 pt≈0 满足，断点续播 pt>1 不满足 |
+| 修复 | 预判硬边界 `playback-time ≤ 1.0 ∧ not style_list_busy()`；续播 / 定位起播一律跳过，交回原像素检测 + v1.0.23 eager 回退 seek 重 demux |
+| 竞态兜底 | 若预判调用期内首句到达产生 `runtime.style_list_pending`，清空挂起值并立即 `style_list_eager_write(pending)`，不静默挂起 |
+| 验证 | 单测 **558 条全绿**（新增 `early-preapply-resume-not-early`）；真实流 `start=20.32/sid=1` 复现→修复：检测链 EAGER-WRITE / REDISPLAY-SEEK 后白字黑边生效、中日语双行完整、原生紧贴几何 |
