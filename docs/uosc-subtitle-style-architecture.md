@@ -1794,3 +1794,15 @@ v1.0.22 写入门的遗留代价：自动预设的检测（像素采样）必须
 | 单测 | `stylegate-eager-*` 4 条：流上句中立即写 + seek 到解析目标（3.36−0.1=3.26）/ 句龄 >2s 回落挂起且不 seek / 本地立即写不 seek / 空档立即写不 seek；总 **547 条全绿** |
 | 真机验证 | torrserver 流：EAGER-WRITE pt=3.44 → REDISPLAY-SEEK target=3.26（ass-full 解析 CN 3.36 / JP 3.44 取最早）→ 整句找回 `sub="待ち合わせ\n会合"`，CN 带（960–990 桶 ~1000px）与 JP 带（1000–1070）全程在场，seek 回看正常 |
 | 可见代价 | 套用瞬间播放位置回跳句龄（≤2s，一般 ~1.2s），音视频从句首重放一次 |
+
+### 26.12 v1.0.24：流媒体加载期 ASS 头预判（更好的首句解法，免回跳 seek）
+
+v1.0.23 的 eager 路径能保住第一句，但以「套用瞬间回跳句龄 ≤2s 从句首重放」为代价。用户追问是否有更好解法，真机探针给出关键证据：`sub-ass-extradata` 在 torrserver 流 `t=0.03, pt=0` 即到达且含全部 `[V4+ Styles]` 颜色字段（`Dial-CN: PrimaryColour=&H00FFFFFF, OutlineColour=&H0043424A`），而首句 `sub-text` 到 `pt=3.378` 才出现。这意味着预设判定无需等待第一句像素。
+
+| 项 | 内容 |
+| --- | --- |
+| 核心思路 | 在解码器 init 之前把样式表写好：解码器直接带新配色渲染第一句，句中根本不写 `sub-ass-style-overrides`，因此既不触发重建丢包、也不需要回退 seek 重 demux |
+| 适用范围 | 严格限定「网络流 ∧ 内封 ASS ∧ 首个头 ∧ `not style_list_busy()` ∧ 明确判需要转黑白」。本地文件保留「先看到原字幕、再转黑白」时序与 E2E 契约；外挂字幕走 `parse_ass_file` 精确路径；标准黑白头、双轨跳过、迟到头返回 nil 回退原检测链；内联 `\1c` 彩字仍由像素采样兜底 |
+| 实现 | `runtime.ass_header_preset_info(header)` 按 `[V4+ Styles]` 的 Format 列解析 `PrimaryColour` / `OutlineColour`（`&HAABBGGRR` → `#RRGGBB`），只取底部对齐主对白 Style（`main_dialogue_lang_hint`，非对白判定抽到 `runtime.non_dialogue_ass_style`），复用 `is_colored_hex` / `needs_preset` 判据；`reapply_ass_track` 在首个头分支提前 `apply_preset(true,true)` + `inspect_done=true` + 左上角报告。状态/函数挂 `runtime` 表，不新增主 chunk 顶层 local（LuaJIT 200 locals 上限） |
+| 单测 | `early-preapply-*` 9 条：流上提前写 `PrimaryColour=&H00FFFFFF` / `OutlineColour=&H00000000` 且无 seek/二次检测 / 标准黑白不套 / 本地 / 外挂 / 双轨 / 迟到头跳过；总 **556 条全绿** |
+| 真机对照 | 冷启动（清空持久化 state）首句 `pt=3.587`：关闭自动预设 `white=3027 black=0 graypurple=3530`；v1.0.24 `white=2924 black=3743 graypurple=261`；`[SLG]` 只有加载期 `EARLY-PREAPPLY` + `WRITE(immediate)`，无 `EAGER-WRITE` / `REDISPLAY-SEEK`。E2E 15 组 **374 条 PASS / 0 FAIL** |

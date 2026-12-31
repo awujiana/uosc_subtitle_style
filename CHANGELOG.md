@@ -5,6 +5,10 @@
 
 ## [未发布]
 
+### 新增
+
+- **v1.0.24 流媒体加载期 ASS 头预判（early preapply，消除 v1.0.23 回跳代价）**：用户追问「还有没有更好的解法」。真机探针证实 `sub-ass-extradata` 在真实 torrserver 流 `pt=0`（首句 `pt=3.378`）即带齐 `[V4+ Styles]` 的 `PrimaryColour` / `OutlineColour`（`Dial-CN` = `&H00FFFFFF` + `&H0043424A` 白字灰紫描边），无需等第一句像素、无需句中重建 + 回退 seek。新增 `runtime.ass_header_preset_info()`：解析 `[V4+ Styles]` 的 Format/Style 颜色（ASS `&HAABBGGRR` → `#RRGGBB`），只取底部对齐的主对白 Style（`main_dialogue_lang_hint` / `runtime.non_dialogue_ass_style` 排除 Top / Staff / Sign / Title / OP / ED / IN 等非对白配色），复用 `needs_preset` / `is_colored_hex` / `is_white_with_nonblack_outline` 既有判据；仅在「网络流 ∧ 内封 ASS ∧ 首个头 ∧ `not style_list_busy()` ∧ 明确需要转黑白」时于 `reapply_ass_track` 中提前 `apply_preset(true, true)` 并置 `inspect_done=true`，样式表在解码器 init 之前就位。标准黑白头、本地文件、外挂字幕、双轨跳过、迟到头与内联 `\1c` 彩字一律回退原像素检测 + v1.0.22 门禁 / v1.0.23 eager。单测新增 `early-preapply-*` 9 条（流上白字灰紫头提前写色且无 seek/二次检测 / 标准黑白不套 / 本地跳过 / 外挂跳过 / 双轨跳过 / 迟到头跳过）；真实流冷启动对照：首句 `pt=3.587` 由原「白字 + 灰紫描边（graypurple=3530, black=0）」变为「白字 + 纯黑描边（black=3743, graypurple=261）」，`[SLG]` 无 `EAGER-WRITE` / `REDISPLAY-SEEK`，零播放位置回跳。
+
 ### 修复
 
 - **v1.0.23 第一句双语字幕没有套上预设样式（套用类写入「立即生效 + 回退找回」）**：v1.0.22 写入门的代价——自动预设的检测（像素采样）必须等第一句显示后才能跑，写入落在句中只能挂起到空档，第一句保持原样式（用户报障「没有应用上第一句」，报告 OSD 显示已套用但渲染未变）。现在「套用类」写入（自动/手动预设、字体、字号、颜色、描边、粗体、行距预设等用户可感知的样式变更，经 `runtime.style_list_apply_eager` 标记）在流上句中改为**立即写 + 回退 seek 重 demux**：seek 会把已消费的字幕包重新投递给新解码器（用户原始报障「seek 回去就有了」即此机制），当前句带新样式完整重显。回退目标 = `sub-text/ass-full` Dialogue 行解析出的**当前句所有事件的最早起始时间 − 0.1s**——⚠ 不能用 `sub-start`+ε：单轨双语是 CN/JP 两个事件、起始可相差零点几秒，目标落在某包之后且关键帧夹在中间时该包不会被重投（真机实证 target=sub-start+0.05 只找回日文、中字仍丢）；目标早于最早包则关键帧重读必然覆盖全部字幕包。条件：流媒体 ∧ 句中 ∧ 句龄 ≤2s ∧ 未暂停（回退幅度有界；暂停中 seek 后字幕包不解码，仍走挂起路径）；ass-full 解析失败退回 sub-start−0.3。单测新增 `stylegate-eager-*` 4 条（立即写+seek 到解析目标 / 句龄>2s 回落挂起 / 本地立即写不 seek / 空档立即写不 seek）；真实流验证：首句套样式后回退 seek，`sub="待ち合わせ\n会合"` 整句双语找回、CN 带（960–990 桶）全程在场。可见代价：套用瞬间播放位置回跳句龄（≤2s，一般 ~1.2s），音视频从句首重放，目标点在 demuxer 回退缓存内不触发网络重缓冲。
@@ -16,7 +20,7 @@
 
 ### 验证
 
-- 单测 **547 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
+- 单测 **556 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
 
 ## [1.0.20] - 2026-12-31
 
