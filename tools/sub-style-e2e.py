@@ -390,17 +390,30 @@ def main():
           '; '.join(serrs[:2]) + (' | 已忽略第三方插件报错 %d 行' % signored if signored else ''))
 
     # ---- 5. 预设样式：彩色才套用 / 白色保持原样 / 预设可修改并缓存 ----
-    # 六个真机用例（每次独立运行，watch-later 已隔离）：
-    #   A 彩色 fixture + 出厂预设 → 自动套用（override=force / 粗细 2 / 白字）
+    # 七个真机用例（每次独立运行，watch-later 已隔离）：
+    #   A 彩色 fixture + 出厂预设 → 自动套用（override=scale / 样式表配色 / 白字）
     #   B 白色 fixture            → 只报告不修改（override=scale / 粗细 0.5）
     #   C 白色 fixture            → 改样式 + preset-save → 断言落盘
     #   D 删 state 留 preset 缓存 → 重启 → 彩色套用缓存预设（洋红/绿描边/4）
     #   E 彩色 fixture + 次字幕轨（双语）→ 双轨跳过：不套用（override=scale /
     #     粗细 0.5），且字幕带保持黄色（与 A 同 fixture 差分 ⇒ 证明是双语生效而非偶然）
-    #   F 白字 + 紫描边(#481081) fixture → 描边是彩色 ⇒ 判彩色并转黑白（override=force /
+    #   F 白字 + 紫描边(#481081) fixture → 描边是彩色 ⇒ 判彩色并转黑白（override=scale /
     #     白字），字幕带由紫描边变黑描边（与 A 差分：A 考彩字变白，F 考彩描边也触发）
+    #   G v1.0.18 内封 ASS 白字 + 深灰紫描边(#4A4243，Fool Night 对白) → 非标准黑白
+    #     ⇒ 自动套用黑白预设：样式表配色即时生效、字幕带灰紫描边变纯黑、保持 scale
+    import importlib.util
+    spec_mkv = importlib.util.spec_from_file_location('sub_style_mkv_fixture_preset', MKV_FIXTURE)
+    mkvmod_preset = importlib.util.module_from_spec(spec_mkv)
+    spec_mkv.loader.exec_module(mkvmod_preset)
     FIXTURE_COLORED = os.path.join(PORTABLE, 'tools', 'sub-style-smoke-colored.ass')
     FIXTURE_PURPLE = os.path.join(PORTABLE, 'tools', 'sub-style-smoke-purple.ass')
+    FIXTURE_GRAY_OUTLINE = os.path.join(workdir, 'preset-gray-outline.mkv')
+    # 多帧真实视频流（250 帧 @25fps = 10s）：mpv 判为 Video 而非 Image，
+    # 内封 ASS 才暴露 sub-text 供像素采样检测；单帧图片型夹具 sub-text 恒 nil。
+    mkvmod_preset.build(FIXTURE_GRAY_OUTLINE, bars=0, fontsize=40,
+                        events=('GRAYOUTLINE',),
+                        primary_ass='&H00FFFFFF', outline_ass='&H0043424A',
+                        video_frames=250, fps=25)
 
     def probe_of(text):
         rs = {}
@@ -411,11 +424,15 @@ def main():
         return rs
 
     def run_preset_case(script, fixture, tag, expect, color='#FFFFFF', outline='2',
-                        sec_fixture=None):
+                        sec_fixture=None, internal=False, outline_color='#000000',
+                        reset=False):
         plog = os.path.join(workdir, tag + '-log.txt')
-        pcmd = [MPV, '--script=' + script, '--sub-file=' + fixture]
+        pcmd = [MPV, '--script=' + script]
         if sec_fixture:
-            pcmd += ['--sub-file=' + sec_fixture, '--secondary-sid=2']
+            pcmd += ['--sub-file=' + fixture, '--sub-file=' + sec_fixture,
+                     '--secondary-sid=2']
+        elif not internal:
+            pcmd += ['--sub-file=' + fixture]
         pcmd += [
                 '--vo=gpu',
                 '--screenshot-dir=' + workdir,
@@ -429,13 +446,20 @@ def main():
                 '--watch-later-dir=' + watch_dir,
                 '--save-position-on-quit=no',
                 '--no-resume-playback',
-                '--msg-level=all=info',
+                '--msg-level=all=info']
+        if internal:
+            pcmd += ['--ao=null']
+        pcmd += [fixture] if internal else [
                 'av://lavfi:color=c=gray:s=640x360:d=12:rate=25']
         penv = dict(env)
         penv['SUBSTYLE_PRESET_EXPECT'] = expect
         penv['SUBSTYLE_PRESET_COLOR'] = color
         penv['SUBSTYLE_PRESET_OUTLINE'] = outline
+        penv['SUBSTYLE_PRESET_OUTLINE_COLOR'] = outline_color
         penv['SUBSTYLE_PRESET_TAG'] = tag
+        penv['SUBSTYLE_PRESET_RESET'] = '1' if reset else '0'
+        if internal:
+            penv['SUBSTYLE_PRESET_LATE'] = '3.2'
         print('RUN(%s):' % tag, ' '.join(pcmd))
         pproc = run_mpv(pcmd, env=penv,
                                stdout=open(plog, 'w'), stderr=subprocess.STDOUT,
@@ -449,7 +473,8 @@ def main():
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
             os.remove(p)
-    ta = run_preset_case(PROBE_PRESET, FIXTURE_COLORED, 'preset-a', 'applied')
+    ta = run_preset_case(PROBE_PRESET, FIXTURE_COLORED, 'preset-a', 'applied',
+                         reset=True)
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
             os.remove(p)
@@ -462,7 +487,7 @@ def main():
     if os.path.exists(STATE_FILE):
         os.remove(STATE_FILE)
     td = run_preset_case(PROBE_PRESET, FIXTURE_COLORED, 'preset-d', 'applied',
-                         color='#FF00FF', outline='4')
+                         color='#FF00FF', outline='4', outline_color='#00FF00')
     # E 前全清（state + preset）→ 与 A 的唯一差别是多了次字幕轨
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
@@ -475,15 +500,25 @@ def main():
         if os.path.exists(p):
             os.remove(p)
     tf = run_preset_case(PROBE_PRESET, FIXTURE_PURPLE, 'preset-f', 'applied')
+    # G：内封 ASS 白字 + 深灰紫描边（#4A4243，Fool Night 对白配色）⇒ 判非标准黑白，
+    #    通过样式表 PrimaryColour/OutlineColour 即时转成纯白/纯黑；不切 force。
+    for p in (STATE_FILE, PRESET_FILE):
+        if os.path.exists(p):
+            os.remove(p)
+    tg = run_preset_case(PROBE_PRESET, FIXTURE_GRAY_OUTLINE, 'preset-g', 'applied',
+                         internal=True)
 
     for tag, text, names in (
-            ('a', ta, ('early-shot', 'late-shot', 'preset-auto-applied')),
+            ('a', ta, ('early-shot', 'late-shot', 'preset-auto-applied',
+                       'preset-reset-clears', 'preset-reset-shot',
+                       'preset-reset-stays-original')),
             ('b', tb, ('early-shot', 'late-shot', 'preset-kept-original')),
             ('c', tc, ('preset-file-written', 'preset-save-keeps-current')),
             ('d', td, ('early-shot', 'late-shot', 'preset-auto-applied')),
             ('e', te, ('early-shot', 'late-shot', 'dual-track-present',
                        'preset-kept-dual')),
-            ('f', tf, ('early-shot', 'late-shot', 'preset-auto-applied'))):
+            ('f', tf, ('early-shot', 'late-shot', 'preset-auto-applied')),
+            ('g', tg, ('early-shot', 'late-shot', 'preset-auto-applied'))):
         rs = probe_of(text)
         for name in names:
             if name not in rs:
@@ -537,7 +572,7 @@ def main():
     # 字幕带 y 区间（640x360，pos=100 实测 y304-328；uosc 底栏在 y>348）
     BAND_LO, BAND_HI = 295, 335
     # 报告出现：A/B/D/E/F 的左上角区域都应有大量新像素（报告显示 6s 窗口）
-    for tag in ('a', 'b', 'd', 'e', 'f'):
+    for tag in ('a', 'b', 'd', 'e', 'f', 'g'):
         d = report_region_diff('preset-%s-early' % tag, 'preset-%s-late' % tag)
         check('preset-%s-report-shown' % tag, d is not None and d > 50,
               'diff=%s' % (d,))
@@ -554,6 +589,17 @@ def main():
           y_late is not None and y_early is not None
           and y_late < y_early * 0.25 and w_late is not None and w_late > 100,
           'yellow %s → %s, white=%s' % (y_early, y_late, w_late))
+    # A-reset：点「恢复默认」后等待超过 inspect_delay，字幕带必须回到原黄色，
+    # 不能被自动预设再次转白（用户反馈：恢复默认仍被强制转黑白）。
+    yr_reset = band_color_count('preset-a-reset', BAND_LO, BAND_HI,
+                                lambda r, g, b: r > 200 and g > 200 and b < 120)
+    wr_reset = band_color_count('preset-a-reset', BAND_LO, BAND_HI,
+                                lambda r, g, b: r > 225 and g > 225 and b > 225)
+    check('preset-a-reset-still-yellow',
+          yr_reset is not None and yr_reset > 100
+          and wr_reset is not None and w_late is not None
+          and wr_reset < w_late * 0.25,
+          'reset yellow=%s white=%s' % (yr_reset, wr_reset))
     # D：缓存预设（洋红 #FF00FF）⇒ late 字幕带出现洋红像素
     m_late = band_color_count('preset-d-late', BAND_LO, BAND_HI,
                               lambda r, g, b: r > 200 and b > 200 and g < 120)
@@ -597,9 +643,32 @@ def main():
           'purple %s → %s' % (f_early_purple, f_late_purple))
     check('preset-f-late-has-white', f_late_white is not None and f_late_white > 100,
           'white=%s' % (f_late_white,))
+    # G：内封白字 + 深灰紫描边 (#4A4243)。早图描边是灰紫；套用后灰紫消失、
+    #    描边变纯黑（#000000）、白字仍在；且全程不切 force（探针属性层已断言）。
+    def is_gray_purple(r, g, b):
+        return abs(r - 74) <= 12 and abs(g - 66) <= 12 and abs(b - 67) <= 12
+    G_BAND_LO, G_BAND_HI = 260, 345
+    g_early_gp = band_color_count('preset-g-early', G_BAND_LO, G_BAND_HI, is_gray_purple)
+    g_late_gp = band_color_count('preset-g-late', G_BAND_LO, G_BAND_HI, is_gray_purple)
+    g_late_black = band_color_count('preset-g-late', G_BAND_LO, G_BAND_HI,
+                                    lambda r, g, b: r < 25 and g < 25 and b < 25)
+    g_late_white = band_color_count('preset-g-late', G_BAND_LO, G_BAND_HI,
+                                    lambda r, g, b: r > 225 and g > 225 and b > 225)
+    check('preset-g-early-has-gray-outline',
+          g_early_gp is not None and g_early_gp > 50, 'gray-purple=%s' % (g_early_gp,))
+    check('preset-g-late-gray-outline-gone',
+          g_late_gp is not None and g_early_gp is not None
+          and g_late_gp < g_early_gp * 0.2,
+          'gray-purple %s → %s' % (g_early_gp, g_late_gp))
+    check('preset-g-late-has-black-outline',
+          g_late_black is not None and g_late_black > 100,
+          'black=%s' % (g_late_black,))
+    check('preset-g-late-has-white', g_late_white is not None and g_late_white > 50,
+          'white=%s' % (g_late_white,))
 
     perrs, pignored = [], 0
-    for tag, ptext in (('a', ta), ('b', tb), ('c', tc), ('d', td), ('e', te), ('f', tf)):
+    for tag, ptext in (('a', ta), ('b', tb), ('c', tc), ('d', td), ('e', te),
+                       ('f', tf), ('g', tg)):
         es, ig = lua_errors(ptext)
         pignored += ig
         perrs += [tag + ':' + l for l in es]
@@ -1244,9 +1313,9 @@ def main():
 
     # ---- 5o. v1.0.18：单轨中日双语按 Style 分离 / 缩小 + 竖排(@)字体保向 ----
     cn_style = ('Style: Dial-CN,Arial,78,&H00FFFFFF,&H000000FF,&H00000000,'
-                '&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,23,23,50,1')
+                '&H00000000,0,0,0,0,100,100,0,0,1,5,0,2,23,23,50,1')
     jp_style = ('Style: Dial-JP,Arial,80,&H00FFFFFF,&H000000FF,&H00000000,'
-                '&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,30,30,10,1')
+                '&H00000000,0,0,0,0,100,100,0,0,1,5,0,2,30,30,10,1')
     # Aegisub 的 @ 前缀 = 竖排字体（字形旋转 90°）。用户报障：全局 FontName
     # 会把 OP/ED 两侧竖排职员表压成横排。此 Style 不参与上下分离（Alignment=4）。
     vert_style = ('Style: Vert-CN,@Arial,44,&H00FFFFFF,&H000000FF,&H00000000,'
@@ -1264,8 +1333,17 @@ def main():
         if os.path.exists(p):
             os.remove(p)
     bl_log = os.path.join(workdir, 'bilingual-layout-log.txt')
+    bl_natural_fixture = os.path.join(workdir, 'bilingual-style-natural.mkv')
+    mkvmod.build(
+        bl_natural_fixture, bars=0, playres_y=1080,
+        events=('日本語の対白テスト', '中文对白测试'),
+        event_styles=('Dial-JP', 'Dial-CN'),
+        styles=(cn_style, jp_style),
+        video_frames=200, fps=25,
+    )
     bl_cmd = [
         MPV, '--script=' + PROBE_BILINGUAL_LAYOUT,
+        '--sub-font=Noto Sans CJK SC',
         '--vo=gpu', '--ao=null', '--pause=yes',
         '--image-display-duration=inf',
         '--watch-later-dir=' + watch_dir,
@@ -1274,13 +1352,16 @@ def main():
         '--msg-level=all=info', bl_fixture,
     ]
 
-    def run_bl(tag, mode_env, log_name, expected, env_extra=None):
+    def run_bl(tag, mode_env, log_name, expected, env_extra=None, fixture=None):
         log_path = os.path.join(workdir, log_name)
         run_env = dict(env)
         if env_extra:
             run_env.update(env_extra)
+        cmd = list(bl_cmd)
+        if fixture:
+            cmd[-1] = fixture
         print('RUN(%s): MODE=%s' % (tag, mode_env or 'layout'))
-        proc = run_mpv(bl_cmd, env=run_env,
+        proc = run_mpv(cmd, env=run_env,
                        stdout=open(log_path, 'w'), stderr=subprocess.STDOUT,
                        timeout=240)
         print('mpv(%s) exit=%d' % (tag, proc.returncode))
@@ -1305,20 +1386,32 @@ def main():
     # 只在解码器 init 时生效（exp-fontsize 实验），必须在干净状态下重载。
     run_bl('layout', None, 'bilingual-layout-log.txt', (
         'bl-cn-margin-override', 'bl-jp-margin-override',
-        'bl-jp-fontsize-override', 'bl-no-global-fontsize',
+        'bl-jp-fontsize-override', 'bl-outline-preset-capped',
+        'bl-no-global-fontsize',
         'bl-no-global-playres', 'bl-original-two-language-lines-visible',
         'bl-arranged-two-separated-bands', 'bl-chinese-above-japanese',
+        'bl-arranged-gap-tight',
         'bl-japanese-remains-bottom', 'bl-japanese-shrinks',
     ))
-    # 轮次二（font，预置用户字体）：竖排(@)字体保向与全局 FontName 缺席。
-    # 脚本应写 Dial-CN.FontName（中文）与 Vert-CN.FontName=@…（竖排保向）。
+    # 轮次二（font，无预置字体）：运行时选 Noto Sans CJK SC（与 --sub-font
+    # 基线同名），竖排(@)字体保向、全局 FontName 缺席，且必须两跳重建并回 scale。
     with open(STATE_FILE, 'w', encoding='utf-8') as fh:
         fh.write('{"version":2,"target":"main",'
-                 '"main":{"pos":100,"scale":1,"font":"Noto Sans CJK SC"},'
+                 '"main":{"pos":100,"scale":1},'
                  '"sec":{"pos":0,"scale":1}}')
     run_bl('font', 'font', 'bilingual-font-log.txt', (
         'bl-vertical-font-kept', 'bl-cn-font-plain', 'bl-no-global-fontname',
+        'bl-font-rebuild-two-hop-returned-scale',
     ), env_extra={'SUBSTYLE_BL_MODE': 'font'})
+    for p in (STATE_FILE, PRESET_FILE):
+        if os.path.exists(p):
+            os.remove(p)
+    # 轮次三（natural）：日文事件在前，保留原生 MarginV 的紧贴排版。
+    run_bl('natural', 'natural', 'bilingual-natural-log.txt', (
+        'bl-natural-no-cn-margin-override', 'bl-natural-no-jp-margin-override',
+        'bl-natural-jp-fontsize-override', 'bl-natural-outline-preset-capped',
+        'bl-natural-chinese-above-japanese',
+    ), env_extra={'SUBSTYLE_BL_MODE': 'natural'}, fixture=bl_natural_fixture)
     for p in (STATE_FILE, PRESET_FILE):
         if os.path.exists(p):
             os.remove(p)

@@ -1,5 +1,5 @@
 ---- uosc_subtitle_style.lua —— 内封字幕样式快速切换（uosc 菜单）
--- @version: 1.0.18
+-- @version: 1.0.19
 -- ⚠ 上面这行版本标记由 script-modules/updater.lua 读取，用来判定本地版本：
 --   本地 >= 远端时不更新、绝不降级。改动功能时请同步递增版本号，否则
 --   自更新会认为本地仍是旧版（或误判成同版本反复「已更新」）。
@@ -177,7 +177,7 @@ local o = {
     preset_skip_dual = true,  -- 双语字幕（同时存在次字幕轨）时默认不套用、不改颜色
     preset_color = '#FFFFFF',
     preset_outline_color = '#000000',
-    preset_outline = 2,
+    preset_outline = 3,
     preset_font = '',         -- 空 = 不指定
     preset_size = 0,          -- 0 = 不指定（720p 等效像素）
     preset_bold = 'keep',     -- keep/on/off
@@ -256,6 +256,13 @@ local runtime = {
     show_keep_original = o.show_keep_original and true or false,
     last_report_show = false,  -- 本次 run_inspect 是否真的弹了左上角报告（供 API / 门禁验证）
     report_shown = 0,   -- 实际输出过几次左上角消息；供 API / 真机门禁验证开关
+    -- 用户在本文件点了「恢复默认」：当前视频保持字幕原样，不再自动套用黑白预设；
+    -- 换文件（file-loaded）或手动「重新检测字幕样式」时解除。
+    reset_original = false,
+    -- v1.0.18：识别到「日文/英文事件在前、中文事件在后」时，libass 原生碰撞
+    -- 已能把中文顶到日文上方并保持字幕组原本的紧贴行距；此时不再写 MarginV
+    -- 覆盖（否则会把行距强制拉大），只保留 JP 字号缩小与描边封顶。
+    single_natural_order = false,
 }
 
 --------------------------------------------------------------------
@@ -573,7 +580,15 @@ local layout = nil
 local bilingual_preserve = false
 -- v1.0.18：单轨双语的按 Style 排版。用户手动改位置/缩放后本文件内让位；
 -- 与双轨 layout 分开，避免把布局值误写进 sub-scale。
-local single_style = {released = false, managed_keys = {}, line_gap = 1.3}
+-- v1.0.18：行距自适应用参数。libass 的行盒碰撞阈值实测 = 下排字号 + 2×描边
+-- （Noto Sans CJK 52/描边3 → 58；52/描边1 → 54；六种字体在 1080p 下一致）。
+-- 低于该差值会触发 libass 碰撞避让，把日文整行顶到中文上方造成错序。
+-- 按用户取舍再收紧：主对白描边压到 ≤1，日文在 dual_layout_scale 限缩后的
+-- 有效字号上再 ×0.85（52 → 44），行距 = 字号 + 2×实际描边 + 呼吸间距
+-- （≥2 单位或字号的 4%，向下取整），随字号 / 描边 / 分辨率自动伸缩。
+local single_style = {released = false, managed_keys = {},
+    outline_cap = 3, jp_size_ratio = 0.85,
+    line_gap_ratio = 0.04, min_line_gap = 2}
 -- 上下黑边贴合（v1.0.7，per-file 覆盖层）：检测到视频内嵌上下黑条时，
 -- {top, bottom, scale, margin_y}；不写状态文件、不跨文件泄漏。
 -- 优先级高于 CN+JP 布局（黑边贴合要求主轨 100 / 次轨 0，天然分列上下）。
@@ -883,7 +898,7 @@ local function ass_style_info()
             local name, fs = line:match(
                 '^%s*Style%s*:%s*([^,]-),%s*[^,]-,%s*(%d+%.?%d*)')
             local n = fs and tonumber(fs) or nil
-            local alignment, margin_v, fontname
+            local alignment, margin_v, fontname, outline
             if columns then
                 local values = {}
                 local body = line:match('^%s*Style%s*:%s*(.*)$') or ''
@@ -892,8 +907,10 @@ local function ass_style_info()
                 end
                 local a = columns.alignment and values[columns.alignment]
                 local m = columns.marginv and values[columns.marginv]
+                local ol = columns.outline and values[columns.outline]
                 alignment = a and tonumber(a) or nil
                 margin_v = m and tonumber(m) or nil
+                outline = ol and tonumber(ol) or nil
                 -- v1.0.18：@ 前缀 = 竖排字体（字形旋转 90°），覆盖字体时必须保住
                 fontname = columns.fontname and values[columns.fontname] or nil
             end
@@ -901,7 +918,7 @@ local function ass_style_info()
                 styles[#styles + 1] = {
                     name = name or '', fontsize = n,
                     alignment = alignment, margin_v = margin_v,
-                    fontname = fontname,
+                    fontname = fontname, outline = outline,
                 }
                 if not max_fs or n > max_fs then max_fs = n end
                 if name and name:lower() == 'default' then default_fs = n end
@@ -1002,29 +1019,66 @@ local function single_language_style_entries()
     local scale = o.dual_layout_scale
     if type(scale) ~= 'number' then scale = 0.8 end
     scale = clamp(scale, SCALE_MIN, SCALE_MAX)
-    local sizes = {jp = by_lang.jp and math.min(by_lang.jp.fontsize, cn.fontsize * scale) or nil}
+    local jp_native = by_lang.jp and math.min(by_lang.jp.fontsize, cn.fontsize * scale) or nil
+    local jp_ratio = single_style.jp_size_ratio or 0.85
+    local sizes = {jp = jp_native and math.max(1, math.floor(jp_native * jp_ratio + 0.5)) or nil}
+    -- 主对白描边按默认预设上限 3（特粗）封顶，行盒 2×描边高度随之自适应；
+    -- 原本小于上限的样式保持原样，不反向加粗（0/1 的细描边不被改厚）。
+    local function single_outline(style)
+        local original = style and style.outline
+        if type(original) ~= 'number' then original = 2 end
+        local cap = single_style.outline_cap or 3
+        if original > cap then return cap, true end
+        return original, false
+    end
+    -- 自适应行距：下排行盒（字号 + 2×实际描边）+ 呼吸间距（≥2 单位，
+    -- 或字号的 4% 向下取整），随字号 / 描边 / 日文限缩自动伸缩。
+    local function single_stack_step(size, outline)
+        local gap_ratio = single_style.line_gap_ratio or 0.04
+        local min_gap = single_style.min_line_gap or 2
+        return size + 2 * (outline or 0)
+            + math.max(min_gap, math.floor(size * gap_ratio))
+    end
     local margins = {}
     local entries = {}
-    local bottom_margin = bottom.margin_v or 0
-    local cursor_margin = bottom_margin
-    local previous_size = sizes[bottom == by_lang.jp and 'jp' or 'en'] or bottom.fontsize
-    margins[bottom] = bottom_margin
-    if by_lang.jp and by_lang.en then
-        cursor_margin = math.max(by_lang.en.margin_v or 0,
-            math.ceil(bottom_margin + previous_size * single_style.line_gap))
-        margins[by_lang.en] = cursor_margin
-        previous_size = by_lang.en.fontsize
+    -- 日文事件在前时 libass 会把后到的中文自动顶到日文上方：保留字幕组原生
+    -- MarginV 即可得到紧贴行距，再写更大的 MarginV 反而把两行拉宽。
+    local natural_order = runtime.single_natural_order and by_lang.jp and not by_lang.en
+    if not natural_order then
+        local bottom_margin = bottom.margin_v or 0
+        local cursor_margin = bottom_margin
+        local previous_size = sizes[bottom == by_lang.jp and 'jp' or 'en'] or bottom.fontsize
+        local previous_outline = (single_outline(bottom))
+        margins[bottom] = bottom_margin
+        if by_lang.jp and by_lang.en then
+            cursor_margin = math.max(by_lang.en.margin_v or 0,
+                math.ceil(bottom_margin + single_stack_step(previous_size, previous_outline)))
+            margins[by_lang.en] = cursor_margin
+            previous_size = by_lang.en.fontsize
+            previous_outline = (single_outline(by_lang.en))
+        end
+        cursor_margin = math.max(cn.margin_v or 0,
+            math.ceil(cursor_margin + single_stack_step(previous_size, previous_outline)))
+        -- 极端样式 / 多行盒高放不下时，不把中文 MarginV 写成超过 PlayResY 的值。
+        if info and info.playres_y then
+            local cn_outline = (single_outline(cn))
+            local required_from_bottom = cursor_margin
+                + single_stack_step(cn.fontsize, cn_outline)
+            if required_from_bottom > info.playres_y then return {} end
+        end
+        margins[cn] = cursor_margin
+        for style, margin_v in pairs(margins) do
+            entries[#entries + 1] = string.format('%s.MarginV=%d', style.name, math.ceil(margin_v))
+        end
     end
-    cursor_margin = math.max(cn.margin_v or 0,
-        math.ceil(cursor_margin + previous_size * single_style.line_gap))
-    -- 极端样式 / 多行盒高放不下时，不把中文 MarginV 写成超过 PlayResY 的值。
-    if info and info.playres_y then
-        local required_from_bottom = cursor_margin + cn.fontsize * single_style.line_gap
-        if required_from_bottom > info.playres_y then return {} end
-    end
-    margins[cn] = cursor_margin
-    for style, margin_v in pairs(margins) do
-        entries[#entries + 1] = string.format('%s.MarginV=%d', style.name, math.ceil(margin_v))
+    local styled = {cn}
+    if by_lang.jp then styled[#styled + 1] = by_lang.jp end
+    if by_lang.en then styled[#styled + 1] = by_lang.en end
+    for _, style in ipairs(styled) do
+        local outline, capped = single_outline(style)
+        if capped then
+            entries[#entries + 1] = string.format('%s.Outline=%g', style.name, outline)
+        end
     end
     if sizes.jp and math.abs(sizes.jp - by_lang.jp.fontsize) >= 0.005 then
         entries[#entries + 1] = string.format('%s.Fontsize=%g', by_lang.jp.name, sizes.jp)
@@ -1314,6 +1368,17 @@ local function apply_style_channel(target_style)
     end
 
     local cur_list = mp.get_property_native('sub-ass-style-overrides') or {}
+    local function font_override_signature(list)
+        local parts = {}
+        for _, entry in ipairs(list or {}) do
+            if entry:match('^%s*[^=]*FontName%s*=') then
+                parts[#parts + 1] = entry:gsub('%s+', ' ')
+            end
+        end
+        table.sort(parts)
+        return table.concat(parts, '|')
+    end
+    local old_font_signature = font_override_signature(cur_list)
     local merged = strip_managed(cur_list)
     for key in pairs(previous_single_keys) do
         local old_pattern = '^%s*' .. key:gsub('[%-%+%.%{%}%[%]%(%)%^%$%%]', '%%%0') .. '%s*='
@@ -1325,6 +1390,7 @@ local function apply_style_channel(target_style)
     if not same_list(cur_list, merged) then
         mp.set_property_native('sub-ass-style-overrides', merged)
     end
+    return old_font_signature ~= font_override_signature(merged)
 end
 
 -- 运行时推动重建：把目标轨 override 的最终值推迟一个 tick 设置。
@@ -1375,7 +1441,9 @@ local function schedule_font_rebuild(prop, baseline_value)
         mp.set_property_native(prop, intermediate)
     end)
     timers[#timers + 1] = mp.add_timeout(delay * 2, function()
-        if mp.get_property_native(prop) == intermediate then
+        -- ⚠ 不能用 get_property_native：mpv 对 yes 返回布尔 true，与 'yes'
+        -- 比较恒假，会导致两跳重建停在中间模式 yes 回不来。
+        if mp.get_property(prop) == intermediate then
             mp.set_property_native(prop, baseline_value)
         end
     end)
@@ -1522,8 +1590,12 @@ local function apply_all(dance, rebuild)
     -- sub-font 是否真的变了：变了且 override 无需切换时，要走两跳重建
     -- （schedule_font_rebuild），仅靠 OSD 微扰字体不生效（见该函数注释）。
     local font_before = mp.get_property('sub-font')
-    apply_style_channel(cur())
+    local font_override_changed = apply_style_channel(cur())
+    -- v1.0.18：生产 mpv.conf 的 sub-font 本身就是 Noto Sans CJK SC，选同一字体时
+    -- sub-font 属性不变，但样式表 FontName= 覆盖仍新增/变更；只比较 sub-font 会
+    -- 漏掉两跳重建，表现为「选字体后对白字体没变化」。
     local font_changed = mp.get_property('sub-font') ~= font_before
+        or font_override_changed == true
 
     local t_final = wants_force(cur()) and 'force' or baseline_override()
     local o_final = wants_force(other()) and 'force'
@@ -1543,7 +1615,7 @@ local function apply_all(dance, rebuild)
         -- 用两跳重建补一次（schedule_font_rebuild，不经 force）；
         -- strip/force 基线与其余字号/描边/颜色改动仅用 OSD 微扰让
         -- configure_ass 重跑，0.2s 内生效且字幕流不中断（稳态零重建）。
-        local t_now = mp.get_property_native(override_prop())
+        local t_now = mp.get_property(override_prop())
         if t_now ~= t_final then
             schedule_override(override_prop(), t_final)
         elseif font_changed and runtime.override_all
@@ -1554,14 +1626,14 @@ local function apply_all(dance, rebuild)
         end
         -- 另一轨：只在真正需要变化时才动
         local o_prop = other_override_prop()
-        local o_now = mp.get_property_native(o_prop)
+        local o_now = mp.get_property(o_prop)
         if o_now ~= o_final then
             schedule_override(o_prop, o_final)
         end
     else
         mp.set_property_native(override_prop(), t_final)
         local o_prop = other_override_prop()
-        local o_now = mp.get_property_native(o_prop)
+        local o_now = mp.get_property(o_prop)
         if o_now ~= o_final then
             schedule_override(o_prop, o_final)
         end
@@ -2003,11 +2075,12 @@ local function reset_style()
     state.target = 'main'
     apply_all(true, true)
     save_state()
-    -- 恢复默认后重新检测一次（字幕可能在首次检测之后才加载出来 / 才出对白）
-    inspect_done = false
-    inspect_attempts = 0
-    inspect_total = 0        -- 用户显式动作：重置总额度，避免被硬上限拦住
-    mp.add_timeout(o.inspect_delay or 1.2, function() run_inspect() end)
+    -- v1.0.18：用户点「恢复默认」= 当前文件样式全原样；不再在 inspect_delay 后
+    -- 自动重检并套回黑白预设。作废旧检测链并标记本文件保持原样；
+    -- 换文件（file-loaded）或手动「重新检测字幕样式」时恢复自动检测。
+    inspect_gen = inspect_gen + 1
+    inspect_done = true
+    runtime.reset_original = true
     flash('已恢复默认（主/次位置已避让 · 缩放 ×1.00 · 样式全原样）')
 end
 
@@ -2383,6 +2456,8 @@ local function needs_preset(info)
     if not preset.only_colored then return true end
     if info.colored then return true end
     if runtime.include_gray and is_gray_hex(info.color) then return true end
+    -- v1.0.18：白字 + 非近黑描边（如深灰紫 #4A4243）不算标准黑白；内外挂都转黑白。
+    if is_white_with_nonblack_outline(info) then return true end
     if o.preset_all_internal and current_internal_id()
         and not is_standard_black_white(info) then
         return true
@@ -2502,9 +2577,10 @@ local function sample_rendered_colors()
     local arr = {}
     for k, v in pairs(counts) do arr[#arr + 1] = {k = '#' .. k, v = v} end
     table.sort(arr, function(p, q) return p.v > q.v end)
-    -- 主色 = 出现最多的「亮色」；描边色 = 出现最多的「暗色」；
-    -- accent = 出现最多的「高饱和」色（彩字或彩色描边都归它——白字+紫描边时主色是白、
-    -- 而描边亮度落在 60~100 的缝档里两头不沾，只能靠 accent 抓到）
+    -- 主色 = 出现最多的「亮色」；描边色 = 出现最多的「暗色」（亮度 < 100，与主色
+    -- 阈值无缝衔接——v1.0.18 修：旧阈值 < 60 与主色 ≥ 100 之间存在 60~100 缝档，
+    -- 白字 + 深灰紫描边 #4A4243（亮度 69）描边完全采不到，被误判成标准白字黑边）；
+    -- accent = 出现最多的「高饱和」色（彩字或彩色描边都归它）
     local color, outline, accent, outline_from_accent
     for _, it in ipairs(arr) do
         local rr, gg, bb = it.k:match('^#(%x%x)(%x%x)(%x%x)$')
@@ -2512,7 +2588,7 @@ local function sample_rendered_colors()
             local r2, g2, b2 = tonumber(rr, 16), tonumber(gg, 16), tonumber(bb, 16)
             local lum = (r2 + g2 + b2) / 3
             if not color and lum >= 100 then color = it.k end
-            if not outline and lum < 60 then outline = it.k end
+            if not outline and lum < 100 then outline = it.k end
             if not accent and (math.max(r2, g2, b2) - math.min(r2, g2, b2)) >= o.colored_threshold then
                 accent = it
             end
@@ -2535,6 +2611,7 @@ local function sample_rendered_colors()
         or (accent ~= nil and accent.k ~= color
             and accent_frac >= (o.colored_outline_min or 0.005))
     return {color = color, outline_color = outline, accent = accent and accent.k,
+            outline_from_accent = outline_from_accent,
             total = total, colored = colored}
 end
 
@@ -2573,17 +2650,41 @@ current_internal_id = function()
 end
 
 -- 「已经是标准白字黑边」是唯一保留原样的内封例外：
---   非彩色 + 主色接近纯白（各通道 ≥235）。灰色 #8B8B8B、浅灰 #EAEAEA、
---   任意带色调的内封字幕都不属于此例外。
---   ⚠ 不查描边色：像素采样把「少量高饱和抗锯齿 fringe」也会记成 accent 并派生
---     成 outline_color（如白字 + 0.33% 粉边），拿它判「非黑描边」会把标准白字
---     误转成预设；彩色判据（info.colored）已经负责识别真彩描边，这里不重复判断。
+--   非彩色 + 主色接近纯白（各通道 ≥235）+ 描边接近纯黑（平均通道 ≤48）。
+--   灰色 #8B8B8B、浅灰 #EAEAEA、白字 + 深灰紫描边 #4A4243（Fool Night 对白）
+--   都不属于此例外。描边未采到（nil）时只按主色判定，避免误伤无描边白字。
+--   彩色描边（如紫 #481081）已由 info.colored 拦下。
 is_standard_black_white = function(info)
     if not info or info.colored then return false end
     local rr, gg, bb = tostring(info.color or ''):match('^#(%x%x)(%x%x)(%x%x)$')
     if not rr then return false end
     local r2, g2, b2 = tonumber(rr, 16), tonumber(gg, 16), tonumber(bb, 16)
-    return math.min(r2, g2, b2) >= 235
+    if math.min(r2, g2, b2) < 235 then return false end
+    -- 由 accent 派生的 outline 只是零星抗锯齿 fringe（如白字 + 0.33% 粉边），
+    -- 不是真实描边，不能拿来判「近黑描边」（T46b fringe 守卫）。
+    if info.outline_color ~= nil and not info.outline_from_accent then
+        local orr, ogg, obb = tostring(info.outline_color):match('^#(%x%x)(%x%x)(%x%x)$')
+        if not orr then return false end
+        local or2, og2, ob2 = tonumber(orr, 16), tonumber(ogg, 16), tonumber(obb, 16)
+        if (or2 + og2 + ob2) / 3 > 48 then return false end
+    end
+    return true
+end
+
+-- v1.0.18：白字 + 非近黑描边 = 非标准黑白。内封（像素采样/解析）与外挂 ASS 都适用；
+-- 只认「主色近纯白」这一窄条件，不扩大原有彩色 / 灰色判据（非白非彩的深色主色
+-- 仍按旧规则保持原样，见 T28）。描边缺失时不触发。
+is_white_with_nonblack_outline = function(info)
+    if not info or info.colored then return false end
+    local rr, gg, bb = tostring(info.color or ''):match('^#(%x%x)(%x%x)(%x%x)$')
+    if not rr then return false end
+    local r2, g2, b2 = tonumber(rr, 16), tonumber(gg, 16), tonumber(bb, 16)
+    if math.min(r2, g2, b2) < 235 then return false end
+    if info.outline_from_accent then return false end
+    local orr, ogg, obb = tostring(info.outline_color or ''):match('^#(%x%x)(%x%x)(%x%x)$')
+    if not orr then return false end
+    local or2, og2, ob2 = tonumber(orr, 16), tonumber(ogg, 16), tonumber(obb, 16)
+    return (or2 + og2 + ob2) / 3 > 48
 end
 
 -- 综合检测：优先解析外挂文件（精确），否则像素采样（内封可用）
@@ -2618,6 +2719,7 @@ local function inspect_style()
                 info.source = 'pixels'
                 info.color = s.color
                 info.outline_color = s.outline_color
+                info.outline_from_accent = s.outline_from_accent
                 info.accent = s.accent
                 info.embedded_fonts = {}
                 info.colored = s.colored
@@ -2678,7 +2780,12 @@ local function apply_preset(quiet, is_auto)
     local t = cur()
     t.color = preset.color
     t.outline_color = preset.outline_color
-    t.outline = preset.outline
+    -- v1.0.18：自动套用只改配色（走样式表 PrimaryColour/OutlineColour，不改字号
+    -- 层级）；描边粗细会触发 force（needs_force），force 用 sub-font-size 统一
+    -- 渲染对白，会把多 Style 字号层级压平。仅手动「套用预设样式」写入粗细。
+    if not (is_auto == true) then
+        t.outline = preset.outline
+    end
     if preset.font then t.font = preset.font end
     if preset.size then t.size = preset.size end
     if preset.bold ~= nil then t.bold = preset.bold end
@@ -2744,6 +2851,10 @@ end
 run_inspect = function(gen, allow_retry)
     gen = gen or inspect_gen
     if gen ~= inspect_gen or inspect_done then return end
+    if runtime.reset_original then
+        inspect_done = true
+        return
+    end
     if inspect_total >= INSPECT_TOTAL_CAP then return end
     inspect_total = inspect_total + 1
     local info = inspect_style()
@@ -3459,6 +3570,7 @@ mp.register_script_message('preset-reset', function()
     flash('预设已恢复出厂值')
 end)
 mp.register_script_message('inspect', function()
+    runtime.reset_original = false  -- 手动重检是显式动作：解除「恢复默认」的本文件抑制
     inspect_done = false      -- 手动重检：无视「本文件已检测过」守卫
     inspect_attempts = 0
     inspect_total = 0         -- 手动重检：重置总额度，确保不被硬上限拦住
@@ -3511,7 +3623,16 @@ local function reapply_ass_track(header)
     if header == ass_applied_header then return end
     local switching = ass_applied_header ~= nil
     ass_applied_header = header
-    if not switching then return end
+    if not switching then
+        -- 首个 ASS 头可能在 file-loaded 之后才由首个字幕包填好：此时也要做
+        -- 单轨双语识别并补应用一次，否则布局/字体覆盖要等用户手动操作才写。
+        if not bilingual_preserve and ass_single_bilingual() then
+            bilingual_preserve = true
+        end
+        apply_all(false)
+        nudge_reconfigure()
+        return
+    end
     if not (ass_channel_active() or ass_pos_shift_active()) then return end
     apply_all(false)
     nudge_reconfigure()
@@ -3553,6 +3674,40 @@ end
 local function ass_note_text(val)
     if type(val) ~= 'string' or val == '' then return end
     if bilingual_text_seen(val) then preserve_bilingual_now() end
+    -- 观察当前对白两行的顺序：首行是日文/英文、末行是中文时，libass 的原生
+    -- 碰撞避让已能把中文放到日文上方并保持紧贴行距（字幕组原始排版），
+    -- 此时 single_style 不再写 MarginV，避免把行距强制拉大。
+    do
+        local plain = val:gsub('{[^}]*}', ''):gsub('\\[Nn]', '\n'):gsub('\\h', ' ')
+        local first_line, last_line, line_count = nil, nil, 0
+        for line in (plain .. '\n'):gmatch('([^\n]*)\n') do
+            if line:find('%S') then
+                line_count = line_count + 1
+                if line_count == 1 then first_line = line end
+                last_line = line
+            end
+        end
+        if line_count >= 2 then
+            local function has_kana(text)
+                return text:find('\227\129') or text:find('\227\130') or text:find('\227\131')
+            end
+            local function has_han(text)
+                return text:find('\230') or text:find('\231') or text:find('\232')
+                    or text:find('\233') or text:find('\234') or text:find('\235')
+            end
+            local natural = has_han(last_line)
+                and (has_kana(first_line) ~= nil or has_han(first_line) == nil)
+            if natural ~= runtime.single_natural_order then
+                runtime.single_natural_order = natural and true or false
+                if natural and not bilingual_preserve then
+                    preserve_bilingual_now()
+                elseif bilingual_preserve then
+                    apply_all(false)
+                    nudge_reconfigure()
+                end
+            end
+        end
+    end
     local lines = ass_line_count(val)
     if lines <= ass_max_lines then return end
     ass_max_lines = lines
@@ -3625,6 +3780,7 @@ mp.register_event('end-file', function()
     end
     single_style.managed_keys = {}
     single_style.released = false
+    runtime.single_natural_order = false
 end)
 
 -- 启动即应用一次：让 style-overrides 列表在任何字幕轨初始化**之前**就位
@@ -3638,6 +3794,7 @@ mp.register_event('file-loaded', function()
     ass_max_lines = 1
     bilingual_preserve = false
     single_style.released = false
+    runtime.single_natural_order = false
     -- 自动预设只对彩色字幕生效，不跨文件泄漏：先清除上个文件由「彩色检测」写入的
     -- 样式（auto=true），使新文件从「字幕原样」起；随后 run_inspect 若判定彩色再套用。
     -- 附带好处：清除后内封字幕的像素检测能看到原配色，不被上一处 force+白字干扰而漏检。
@@ -3654,6 +3811,7 @@ mp.register_event('file-loaded', function()
     -- 与有界重试兜底，直到检出或超过 inspect_retries 次。
     inspect_gen = inspect_gen + 1
     inspect_done = false
+    runtime.reset_original = false  -- 新文件恢复正常自动检测 / 黑白预设
     inspected_internal = {}     -- v1.0.8：新文件重置逐轨检查账本
     inspect_attempts = 0
     inspect_total = 0           -- 新文件的累计尝试额度（硬上限，见 INSPECT_TOTAL_CAP）

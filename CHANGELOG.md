@@ -7,6 +7,20 @@
 
 暂无。
 
+## [1.0.19] - 2026-12-31
+
+### 修复
+
+- **选 `Noto Sans CJK SC` 后对白字体不变，套用预设样式才变**：字体变化判定改为比较样式表 `FontName=` 覆盖签名（不再只比 `sub-font` 属性，生产 `mpv.conf` 默认已是 Noto Sans CJK SC）；两跳重建读 choice 统一改用 `mp.get_property()`，避免 `get_property_native()` 对 `yes` 返回布尔 `true` 导致卡在 `yes` 回不到 `scale`。
+- **首次自动套预设上下行距比恢复原样后套预设大**：新增 `runtime.single_natural_order`，当前对白首行是日文/英文、末行是中文时保留字幕组原生 `MarginV` 碰撞紧贴排版（只保留 JP 字号缩小与描边封顶），中文事件在前才写显式叠层；并修复 `reapply_ass_track` 首次收到 ASS 头时漏应用。
+- **默认预设黑色描边偏细**：出厂预设 `preset_outline` 2（粗）→ 3（特粗），单轨双语主对白 `outline_cap` 同步 1 → 3：原描边 >3 封顶到 3，原描边 <3 保持原样不反向加粗；行盒自适应公式自动跟随实际描边。
+- **点击「恢复默认」当前视频仍被强制转黑白**：`reset()` 作废旧检测链并标记 `runtime.reset_original=true`，当前文件保持原样，不再在 `inspect_delay` 后被自动重检套回黑白预设；换文件或手动「重新检测字幕样式」恢复自动检测。
+- **单轨双语上下间距过大**：按 libass 行盒碰撞阈值 `字号 + 2×实际描边` 自适应计算行距，日文有效字号再 ×0.85（52 → 44）；日文事件在前的片源改用原生碰撞紧贴排版；默认预设描边加粗后行距同步重算。
+
+### 验证
+
+- 单测 **524 条全绿**（新增自然顺序/中文在前、同名字体重建、恢复默认等断言）；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **366 条 PASS / 0 FAIL**（生产整合包预计 373 条），5o 新增 font 轮同名字体两跳重建断言与 natural 轮紧贴排版断言。
+
 ## [1.0.18] - 2026-12-15
 
 ### 新增
@@ -20,6 +34,12 @@
 
 ### 修复
 
+- **选 `Noto Sans CJK SC` 后对白字体不变，套用预设样式才变**：`font_changed` 只比较 `sub-font` 属性，生产配置默认已是 Noto Sans CJK SC，选同名时属性不变而 `Dial-CN.FontName=` 覆盖新增，未触发两跳重建；现将 `FontName=` 覆盖签名变化并入判定，并改用 `mp.get_property()` 读 choice（`get_property_native()` 对 `yes` 返回 true 导致两跳重建卡在 yes 回不到 scale）。新增单测 T68 两条 + 真机 5o font 轮断言。
+- **首次自动套预设上下行距比恢复原样后套预设大**：单轨双语 `single_style` 无条件写 `MarginV` 把行距拉开，而 reset 后 `released=true` 保留字幕组原生碰撞紧贴排版。新增 `runtime.single_natural_order`：当前对白首行是日文/英文、末行是中文时不再写 `MarginV`（保留 JP 字号缩小与描边封顶），中文在前才写显式叠层；并修复 `reapply_ass_track` 首次 extradata 漏应用。新增单测 2 条 + 真机 5o natural 轮断言。
+- **默认预设黑色描边偏细**：按用户要求将出厂预设描边粗细 `preset_outline` 从 2（粗）加粗到 3（特粗），单轨双语主对白 `outline_cap` 同步从 1 调为 3：原描边 >3 的样式按 3 封顶，原描边 <3 的保持原样不反向加粗；行盒自适应公式自动使用实际描边（1080p Noto 78/44 描边 3、`Dial-CN.MarginV=62`，两行可见间距 29px）。单测 T64/T65、真机 5o（夹具原描边 5→封顶 3，`Dial-CN.MarginV=71`、`Outline=3`、gap=5px）同步更新。
+- **点击「恢复默认」当前视频仍被强制转黑白字幕**：用户截图显示恢复默认后左上角仍报「已套用预设样式（黑白：主色 #FFFFFF / 描边 #000000）」。根因是 `reset()` 清空样式后仍按旧逻辑 `mp.add_timeout(inspect_delay=1.2)` 再跑一次 `run_inspect()`，对白还没变回原样 1.2s 就又被像素采样识别成非标准黑白并套回预设。现 `reset()` 不再自动重检：`inspect_gen+1` 作废旧检测链、`inspect_done=true`、设置 per-file 标记 `runtime.reset_original=true` 让本文件保持原样；`file-loaded` 换新文件或手动「重新检测字幕样式」时解除标记恢复正常自动预设。真机 preset-a 新增 reset 轮：点恢复默认后等超过 `inspect_delay`，`sub-ass-style-overrides` 里 `PrimaryColour`/`OutlineColour` 仍为空、字幕带回到原黄色（yellow=1840、white=0）；单测 T45e 4 条覆盖立即清色 / 当前文件保持原样 / 换文件恢复；完整 E2E 354 → **366 条 PASS**。
+- **单轨双语中文与日文/英文上下间距过大**：用户截图《Fool Night 11》1080p 实测两行可见空白 37px（中文墨迹 941..990、日文 1029..1062），来源是布局把行距固定按 `1.3×下排字号` 堆叠。先改为自适应行距 `1.10×有效字号 + max(2, 4%×有效字号)` 后 38 → 30px；用户仍觉偏宽，真机进一步验证 libass 行盒碰撞阈值实际 = `字号 + 2×描边`（52/描边3 → 58，52/描边1 → 54，低于阈值会把日文整行顶到中文上面错序；Layer 差异可绕过碰撞但 mpv 样式覆盖不支持改事件 Layer）。按用户取舍二次收紧：**主对白描边压到 ≤1**（`outline_cap=1`，原本 0/1 不加粗），**日文有效字号再 ×0.85 四舍五入**（52 → 44），行距改为 `字号 + 2×实际描边 + max(2, floor(4%×字号))`，随字号 / 描边 / 限缩自动伸缩。1080p 同句间距 30 → **25px**（中文 959..1008、日文 1036..1063）；英文居中 / 三行堆叠同一公式。真机 5o 探针改为只取画面下半部对白带（排除竖排 Vert-CN 职员表）、真正校验中文带在日文带上方，新增描边收紧断言（`Dial-CN.Outline=1` / `Dial-JP.Outline=1` / `Vert-CN.Outline=nil`）与行距断言（360 帧下 `Dial-CN.MarginV=67`、`Dial-JP.Fontsize=53`、gap=5px）；单测 T64/T65 同步新增日文缩小、描边收紧与自适应行距断言。
+- **白字 + 深灰紫描边字幕被误判为「标准白字黑边」而没转黑白**：用户截图《Fool Night 09》对白样式表为 `PrimaryColour=&H00FFFFFF` + `OutlineColour=&H0043424A`（白字 + `#4A4243` 深灰紫描边），取消 force 渲染后原样式直接显示，脚本却报「标准白字黑边」保持原样。根因有两处：① 像素采样把 `lum < 60` 当描边、`lum ≥ 100` 当主色，`#4A4243` 亮度 69 落在 60~100 缝档里完全采不到描边；② `is_standard_black_white()` 只查主色近白、不查描边是否近黑。现描边阈值改 `lum < 100` 与主色无缝衔接，标准黑白判据补上「描边近纯黑（平均通道 ≤48）」，白字 + 非近黑描边（内外挂均可）一律算非标准黑白并转黑白；accent 派生的虚假描边（fringe 守卫）不参与该判定。同时自动套用预设不再写描边粗细（`t.outline` 会触发 force 压平多 Style 字号层级），只通过样式表 `PrimaryColour` / `OutlineColour` 改配色——真机实测 scale 模式下改写该列表颜色即时生效（白字不变、描边 `#4A4243 → #000000`），手动「套用预设样式」仍完整写入 `preset.outline`。⚠ 补充真机夹具事实：图片型单帧 MJPEG + 内封 ASS 的 `sub-text` 恒为 `nil`，无法驱动像素采样检测；`tools/sub-style-mkv-fixture.py` 新增 `video_frames` / `fps` 生成多帧真实视频流（字幕块排在视频块之前，避免延迟解码），并支持 `primary_ass` / `outline_ass` 改 Default 样式配色，E2E 新增 preset-g 覆盖内封路径。
 - **选字体后双语两行字号被压成一样大（force 渲染压平）**：字体 / 颜色通道的历史设计是「普通对白走 force + sub-font」，用户选过字体（`font=…`）或颜色 / 描边后 `sub-ass-override` 切到 force——force 用 `sub-font-size` 统一渲染所有非 `\pos` 对白，样式表的 `Dial-CN=78` / `Dial-JP=52` 字号层级全部作废，中英 / 中日两行必然同字号，彩色样式也被统一配色（用户实机报障实证）。现 **force 触发条件收紧到显式字号 / 描边**（`needs_force` 只认 `size` / `outline`），**全部文件**（双语与非双语）选字体 / 颜色都不再切 force：字体走样式表 `FontName`（中文定向 + `@` 保向）、颜色走样式表 `PrimaryColour` / `OutlineColour`——彩色字幕替换为黑白的同时字号层级保留，本来就是黑白的字幕不动（用户确认的政策）。双语文件额外由 `bilingual_preserve` 短路兜底。**边界（用户确认）**：内联 `\1c` 逐词彩色（强调词 / 歌词）保留原色——歌词不是对白对话字幕，样式表覆盖不了内联标签。字体不再切 force 后：strip 基线（shadow_track 默认样式随 `configure_ass` 重烘）与 force 基线（选择性覆盖含 FONT_NAME 位）保持既有 show-text 微扰零重建落地；scale/yes 基线渲染真实 ASS 轨、选择性覆盖不含 FONT_NAME 位且样式表 `FontName` 仅在解码器 init 时写入，故开启「顶部/定位字幕一并改样式」时字体改动由「中间值 → 回基线」两跳 override 变化补一次轻量重建落地（`schedule_font_rebuild`：全程不经过 force、另一轨不动、定时器持引用防 mpv GC 停摆）。探针 / E2E 同步修正：分轨字体测试字体改为系统自带的 Times New Roman，E2E 从整合包复制 `fonts/` 到仓库测试环境——原 `Noto Serif CJK SC` 只随整合包分发，独立环境解析不到作者字体时 libass 会把主带回落到渲染器默认字体（= 当前 sub-font），任何一次样式表重建都会让主带像素跟着走，`font-per-track-main-unchanged` 判据失效（真机实测 2704 → 2450）。
 - **选字体后竖排字幕变横排**：ASS 竖排靠字体名 `@` 前缀（Aegisub 中 `@` 开头的字体，字形旋转 90°），旧版选字体写全局 `FontName=` 会把 OP/ED 两侧竖排职员表压成横排。现逐 Style 处理：每个 `@` 开头的样式定向写回 `样式.FontName=@新字体` 保向，非竖排的中文主对白 Style 写不带 `@` 的定向覆盖，不再产生全局 `FontName=`；中文主对白本身是 `@` 字体时同样保前缀。
 - 语言 Style 识别补上 `Dial-CN` / `Dial-JP` / `Dial-EN` 这类带分隔符的后缀；双轨语言识别新增英语，中文 + 英文双轨同样中文在上、英文置底并保留英文原生缩放。
@@ -27,9 +47,9 @@
 
 ### 验证
 
-- 新增 **T64 / T65 / T66** 共 29 条单测，覆盖真实片源的 78/52 样式、英文、三行顺序、日文限字号、字体作用域、竖排 `@` 保向、OP/Top 排除、手动让位、换片清场、关闭开关、中性 Style 与超高布局回退；单测 466 → **502 条全绿**（含 T67b force 收紧回归与 T68 分轨字体落地契约 6 条：strip 基线零重建、scale 基线两跳重建均不经过 force）。
-- 新增 `tools/sub-style-probe-bilingual-layout.lua` 与 E2E **5o**（两轮）：layout 轮无预置状态、重载对照，真实 mpv 帧差分检查覆盖项、两条分离字幕带、中文在上、日文贴底与日文字号缩小；font 轮预置用户字体，断言竖排保向（`Vert-CN.FontName=@…`）、中文定向字体无 `@`、无全局 `FontName=`。⚠ 真机实证：按 Style 的 `Fontsize` 只在字幕解码器 init 时生效，会话中途改写列表只对 `MarginV` / `FontName` 生效，故布局像素判据必须走重载轮（详见架构文档 §26）。完整独立仓库 E2E **343 条 PASS / 0 FAIL**（无 `uosc_staff_credits`，职员表 7 条按约定跳过）。
-- 在用户提供的在线《Fool Night 02》390s 附近同一句实测：实际写入 `Dial-CN.MarginV=78` / `Dial-JP.MarginV=10`，截图确认中文在上、日文在下且不重叠；该句日文 52 已小于 78×0.8，因此不写 `Fontsize`。
+- 新增 **T64 / T65 / T66** 共 32 条单测，覆盖真实片源的 78/52 样式、英文、三行顺序、日文限字号与二次收紧（52 → 44、描边 2 → 1）、自适应行距（含更小日文字号 40 → 34 与 MarginV 下限）、字体作用域、竖排 `@` 保向、OP/Top 排除、手动让位、换片清场、关闭开关、中性 Style 与超高布局回退；另新增 **T69**（内封像素采样识别白字 + `#4A4243` 描边、标准白字黑边保持原样、外挂解析同判、自动预设不写描边粗细不切 force、样式表写入 `PrimaryColour`/`OutlineColour`）；另新增 **T45e**（恢复默认当前文件保持原样、立即清除样式表配色覆盖、换文件后自动预设恢复）4 条；单测 516 → **520 条全绿**（含 T67b force 收紧回归与 T68 分轨字体落地契约 6 条：strip 基线零重建、scale 基线两跳重建均不经过 force）。
+- 新增 `tools/sub-style-probe-bilingual-layout.lua` 与 E2E **5o**（两轮）：layout 轮无预置状态、重载对照，真实 mpv 帧差分检查覆盖项、两条分离字幕带、中文在上、日文贴底、行距收紧（下半部对白带 gap ≤8px）与日文字号缩小；font 轮预置用户字体，断言竖排保向（`Vert-CN.FontName=@…`）、中文定向字体无 `@`、无全局 `FontName=`。⚠ 真机实证：按 Style 的 `Fontsize` 只在字幕解码器 init 时生效，会话中途改写列表只对 `MarginV` / `FontName` 生效，故布局像素判据必须走重载轮（详见架构文档 §26）。E2E 预设组新增 **preset-g**（内封多帧 MKV，白字 + `#4A4243` 描边）：断言 override 保持 `scale`、样式表写入配色、字幕带灰紫描边消失并出现纯黑描边（`#4A4243` 1830 → 281，纯黑 1822，白字 1567）。完整独立仓库 E2E **366 条 PASS / 0 FAIL**（无 `uosc_staff_credits`，职员表 7 条按约定跳过）。
+- 在用户提供的在线《Fool Night 02》390s 附近同一句实测：先写入 `Dial-CN.MarginV=70` / `Dial-JP.MarginV=10`（第一轮自适应行距，旧固定 1.3 方案为 78）；二次收紧后写入 `Dial-CN.MarginV=58` / `Dial-JP.MarginV=10` / `Dial-JP.Fontsize=44` / `Dial-CN.Outline=1` / `Dial-JP.Outline=1`（两行间距 38 → 30 → 25px）；用户随后要求默认预设描边加粗，改为 `preset_outline=3` / `outline_cap=3`，1080p 同句 `Dial-CN.MarginV=62`、描边 3、两行间距 29px，真机 5o 夹具 `Dial-CN.MarginV=71` / `Dial-CN.Outline=3` / `Dial-JP.Outline=3` / gap=5px 全部 PASS。
 
 ### 边界
 

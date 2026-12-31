@@ -55,7 +55,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,{fontsize},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+Style: Default,Arial,{fontsize},{primary},&H000000FF,{outline_color},&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
 
 '''
 
@@ -91,7 +91,7 @@ def _s(eid, v):
 
 
 def _block_group(track_no, text, read_order=None, duration_ms=60000,
-                 style='Default'):
+                 style='Default', timecode_ms=0):
     """Matroska BlockGroup：Block + BlockDuration（TimecodeScale=1ms）。"""
     if read_order is None:
         payload = text                       # 视频帧：原始 JPEG 字节
@@ -99,13 +99,16 @@ def _block_group(track_no, text, read_order=None, duration_ms=60000,
         # S_TEXT/ASS 块格式：ReadOrder,Layer,Style,Actor,MarginL,MarginR,
         #                    MarginV,Effect,Text
         payload = ('%d,0,%s,,0,0,0,,%s' % (read_order, style, text)).encode('utf-8')
-    block = bytes([0x80 | track_no]) + struct.pack('>h', 0) + b'\x00' + payload
+    block = (bytes([0x80 | track_no]) + struct.pack('>h', timecode_ms)
+             + b'\x00' + payload)
     return _el('A0', _el('A1', block) + _u('9B', duration_ms))
 
 
 def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
           frame_color=(110, 110, 110), styles=(), extra_subs=(),
-          lang=None, event_styles=None, playres_y=None):
+          lang=None, event_styles=None, playres_y=None,
+          primary_ass='&H00FFFFFF', outline_ass='&H00000000',
+          video_frames=1, fps=25):
     """写出 MKV，返回 path。bars>0 表示上下各留这么多像素的纯黑条。
 
     v1.0.12 把夹具从「单内封 ASS 轨」拓展成可组合的多场景夹具：
@@ -145,7 +148,9 @@ def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
     ebml = _el('1A45DFA3', header)
 
     def make_header(pry, fs, extra_styles):
-        head = ASS_HEADER_TMPL.format(playres_y=pry, fontsize=fs)
+        head = ASS_HEADER_TMPL.format(playres_y=pry, fontsize=fs,
+                                      primary=primary_ass,
+                                      outline_color=outline_ass)
         for line in extra_styles:
             head += line + '\n'
         return head
@@ -200,13 +205,25 @@ def build(path, bars=0, fontsize=DEFAULT_FONTSIZE, events=DEFAULT_EVENTS,
     buf = io.BytesIO()
     frame.save(buf, 'JPEG', quality=90)
 
-    blocks = [_block_group(1, buf.getvalue())]
+    # video_frames=1 保持旧「图片型」夹具（--pause=yes / image-display-duration
+    # 场景）；>1 时生成多帧真实视频流（mpv 判为 Video 而非 Image，内封 ASS 的
+    # sub-text 才会暴露，供像素采样类真机断言使用）。
+    # 字幕块排在视频帧之前：多帧视频时避免 demuxer 直到解析完整段视频帧
+    # 才看到 tc=0 的字幕块（真机实测 250 帧末尾字幕块会延迟 5s+ 才解码）。
+    blocks = []
     for i, text in enumerate(events):
         style = event_styles[i] if event_styles and i < len(event_styles) else 'Default'
         blocks.append(_block_group(2, text, read_order=i, style=style))
     for j, spec in enumerate(extra_subs):
         for i, text in enumerate(spec.get('events') or ()):
             blocks.append(_block_group(3 + j, text, read_order=i))
+    if video_frames <= 1:
+        blocks.append(_block_group(1, buf.getvalue()))
+    else:
+        dt = max(1, 1000 // fps)
+        for i in range(video_frames):
+            blocks.append(_block_group(1, buf.getvalue(), duration_ms=dt,
+                                       timecode_ms=i * dt))
     cluster = _el('1F43B675', _u('E7', 0) + b''.join(blocks))
 
     # Segment 用 8 字节 unknown size，省得回填长度；mpv/ffmpeg 都接受。

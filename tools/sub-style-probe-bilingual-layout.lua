@@ -3,7 +3,11 @@
 -- 由 sub-style-e2e.py 5o 组运行，分两轮（SUBSTYLE_BL_MODE 环境变量选择）：
 --   layout（默认，无预置状态）：重载对照。夹具 Dial-CN 78/MarginV50、
 --     Dial-JP 80/MarginV10（故意让 JP > CN×0.8），脚本应写：
---       Dial-JP.Fontsize=62.4 / Dial-JP.MarginV=10 / Dial-CN.MarginV=92
+--       Dial-JP.Fontsize=53 / Dial-JP.MarginV=10 / Dial-CN.MarginV=71
+--       Dial-CN.Outline=3 / Dial-JP.Outline=3
+--     （v1.0.18 用户调整：默认预设描边 3（特粗），夹具原 5 封顶到 3；
+--       80 先限缩到 62.4，再 ×0.85 取整为 53；
+--       行盒 = 字号 + 2×描边 + max(2, floor(4%字号)) = 53+6+2=61 → margin=71）
 --     基线帧剔除托管键，排版帧为重载后解码器带着覆盖 init 的渲染。
 --     ⚠ 本机 mpv 实证：按 Style 的 Fontsize 只在解码器 init 时生效，
 --       会话中途改写列表只对 MarginV / FontName 生效（exp-fontsize 实验），
@@ -21,6 +25,10 @@ local MODE = (os.getenv('SUBSTYLE_BL_MODE') or 'layout'):lower()
 local pass, fail = 0, 0
 local failures = {}
 local ctx_original = nil
+local font_rebuild_saw_yes = false
+mp.observe_property('sub-ass-override', 'string', function(_, value)
+    if value == 'yes' then font_rebuild_saw_yes = true end
+end)
 
 local function record(name, ok, detail)
     if ok then pass = pass + 1 else
@@ -132,6 +140,52 @@ local function run_font_mode()
         tostring(override_raw('Dial-CN.FontName')))
     record('bl-no-global-fontname', not has_global_fontname(),
         tostring(has_global_fontname()))
+    -- 生产 --sub-font 本身就是 Noto Sans CJK SC：选同一字体时 sub-font 属性不变，
+    -- 但样式表 FontName= 覆盖新增必须仍触发两跳重建（中间 yes → 回 scale）。
+    record('bl-font-rebuild-two-hop-returned-scale',
+        font_rebuild_saw_yes and mp.get_property('sub-ass-override') == 'scale',
+        string.format('saw_yes=%s final=%s', tostring(font_rebuild_saw_yes),
+            tostring(mp.get_property('sub-ass-override'))))
+    finish()
+end
+
+----------------------------------------------------------------
+-- natural 模式：日文事件在前，libass 原生碰撞贴身排版；不写 MarginV。
+----------------------------------------------------------------
+local function run_natural_mode()
+    record('bl-natural-no-cn-margin-override',
+        override_value('Dial-CN.MarginV') == nil,
+        tostring(override_value('Dial-CN.MarginV')))
+    record('bl-natural-no-jp-margin-override',
+        override_value('Dial-JP.MarginV') == nil,
+        tostring(override_value('Dial-JP.MarginV')))
+    record('bl-natural-jp-fontsize-override',
+        math.abs((override_value('Dial-JP.Fontsize') or 0) - 53) < 0.01,
+        tostring(override_value('Dial-JP.Fontsize')))
+    record('bl-natural-outline-preset-capped',
+        math.abs((override_value('Dial-CN.Outline') or 0) - 3) < 0.1
+        and math.abs((override_value('Dial-JP.Outline') or 0) - 3) < 0.1,
+        string.format('CN=%s JP=%s', tostring(override_value('Dial-CN.Outline')),
+            tostring(override_value('Dial-JP.Outline'))))
+    local s = stats('natural')
+    if not s then
+        record('bl-natural-frame-available', false, 'missing screenshot')
+        finish()
+        return
+    end
+    local db = {}
+    for _, band in ipairs(s.bands) do
+        if band.y0 >= math.floor(s.h * 0.6) then db[#db + 1] = band end
+    end
+    local cn_band, jp_band = db[1], db[#db]
+    local gap = (cn_band and jp_band) and (jp_band.y0 - cn_band.y1 - 1) or -1
+    record('bl-natural-chinese-above-japanese',
+        #db >= 2 and cn_band and jp_band and cn_band.y0 < jp_band.y0
+        and gap >= 1 and gap <= 8,
+        string.format('bands=%d cn=%s jp=%s gap=%d', #db,
+            cn_band and string.format('%d..%d', cn_band.y0, cn_band.y1) or 'nil',
+            jp_band and string.format('%d..%d', jp_band.y0, jp_band.y1) or 'nil',
+            gap))
     finish()
 end
 
@@ -140,14 +194,22 @@ end
 ----------------------------------------------------------------
 local function check_layout(original, arranged)
     record('bl-cn-margin-override',
-        math.abs((override_value('Dial-CN.MarginV') or 0) - 92) < 0.1,
+        math.abs((override_value('Dial-CN.MarginV') or 0) - 71) < 0.1,
         tostring(override_value('Dial-CN.MarginV')))
     record('bl-jp-margin-override',
         math.abs((override_value('Dial-JP.MarginV') or 0) - 10) < 0.1,
         tostring(override_value('Dial-JP.MarginV')))
     record('bl-jp-fontsize-override',
-        math.abs((override_value('Dial-JP.Fontsize') or 0) - 62.4) < 0.01,
+        math.abs((override_value('Dial-JP.Fontsize') or 0) - 53) < 0.01,
         tostring(override_value('Dial-JP.Fontsize')))
+    record('bl-outline-preset-capped',
+        math.abs((override_value('Dial-CN.Outline') or 0) - 3) < 0.1
+        and math.abs((override_value('Dial-JP.Outline') or 0) - 3) < 0.1
+        and override_value('Vert-CN.Outline') == nil,
+        string.format('CN=%s JP=%s Vert=%s',
+            tostring(override_value('Dial-CN.Outline')),
+            tostring(override_value('Dial-JP.Outline')),
+            tostring(override_value('Vert-CN.Outline'))))
     record('bl-no-global-fontsize', override_value('Fontsize') == nil,
         tostring(override_value('Fontsize')))
     record('bl-no-global-playres', override_value('PlayResY') == nil,
@@ -160,19 +222,35 @@ local function check_layout(original, arranged)
     record('bl-original-two-language-lines-visible',
         original.count > 500 and #original.bands >= 1,
         string.format('n=%d bands=%d', original.count, #original.bands))
-    local top = arranged.bands[1]
-    local bottom = arranged.bands[#arranged.bands]
+    -- 只取画面下半部的对白带（排除 175..187 的竖排 Vert-CN 职员表），
+    -- 避免旧逻辑误把 Vert 带当成「中文在上」而没真正校验中/日两条对白。
+    local function dialogue_bands(s)
+        local out = {}
+        for _, band in ipairs(s.bands) do
+            if band.y0 >= math.floor(s.h * 0.6) then out[#out + 1] = band end
+        end
+        return out
+    end
+    local db = dialogue_bands(arranged)
+    local cn_band = db[1]
+    local jp_band = db[#db]
+    local gap = (cn_band and jp_band) and (jp_band.y0 - cn_band.y1 - 1) or -1
     record('bl-arranged-two-separated-bands',
-        #arranged.bands >= 2 and top and bottom
-        and top.y1 + 4 < bottom.y0,
-        string.format('bands=%d first=%s last=%s', #arranged.bands,
-            top and string.format('%d..%d', top.y0, top.y1) or 'nil',
-            bottom and string.format('%d..%d', bottom.y0, bottom.y1) or 'nil'))
+        #db >= 2 and cn_band and jp_band and gap > 0,
+        string.format('dialogue_bands=%d cn=%s jp=%s gap=%d',
+            #db,
+            cn_band and string.format('%d..%d', cn_band.y0, cn_band.y1) or 'nil',
+            jp_band and string.format('%d..%d', jp_band.y0, jp_band.y1) or 'nil',
+            gap))
     record('bl-chinese-above-japanese',
-        top.y0 < bottom.y0 and top.y1 < bottom.y0
-        and band_count(arranged, 0, top.y1) > 100,
-        string.format('top=%d..%d bottom=%d..%d',
-            top.y0, top.y1, bottom.y0, bottom.y1))
+        cn_band and jp_band and cn_band.y0 < jp_band.y0
+        and cn_band.y1 < jp_band.y0
+        and band_count(arranged, cn_band.y0, cn_band.y1) > 100,
+        string.format('cn=%s jp=%s',
+            cn_band and string.format('%d..%d', cn_band.y0, cn_band.y1) or 'nil',
+            jp_band and string.format('%d..%d', jp_band.y0, jp_band.y1) or 'nil'))
+    record('bl-arranged-gap-tight', gap >= 1 and gap <= 8,
+        string.format('gap=%dpx (v1.0.18 自适应收紧后应 ≤8px)', gap))
     record('bl-japanese-remains-bottom',
         band_count(arranged, math.floor(arranged.h * 0.91), arranged.h - 1) > 100,
         tostring(band_count(arranged, math.floor(arranged.h * 0.91), arranged.h - 1)))
@@ -185,7 +263,16 @@ end
 local loaded_files = 0
 mp.register_event('file-loaded', function()
     if MODE == 'font' then
+        -- 运行时选字体（生产 --sub-font 已是 Noto Sans CJK SC，属性不变仍需重建）
+        after(3.0, function()
+            mp.commandv('script-message-to', 'uosc_subtitle_style', 'font',
+                'Noto Sans CJK SC')
+        end)
         after(4.5, run_font_mode)
+        return
+    end
+    if MODE == 'natural' then
+        after(4.5, run_natural_mode)
         return
     end
     loaded_files = loaded_files + 1
