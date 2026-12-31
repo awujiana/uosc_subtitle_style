@@ -4670,6 +4670,109 @@ end)()
             tostring(env.props['sub-ass-style-overrides']),
             tostring(env.props['sub-color'])))
     r60g()
+
+    -- ⑨ v1.0.23 套用类 eager 路径：流上句中立即写 + 回退 seek 重 demux 找回当前句
+    --    （v1.0.22 挂起的代价：检测必须等第一句像素，写入只能挂起 → 第一句套不上样式）
+    local r60h = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    env.props['playback-time'] = 4.5
+    env.props['sub-start'] = 3.37
+    env.props['sub-text'] = '会合\n待ち合わせ'
+    -- ass-full Dialogue 行：CN 事件 3.36 起、JP 3.44 起 —— 回退目标必须早于
+    -- 最早的包（3.36−0.1=3.26），否则关键帧夹在两包之间会漏重投（真机教训）
+    env.props['sub-text/ass-full'] = 'Dialogue: 1,0:00:03.36,0:00:06.90,Dial-CN,\n'
+        .. 'Dialogue: 0,0:00:03.44,0:00:06.90,Dial-JP,'
+    load_script()
+    env.messages['preset-apply']()
+    -- 立即写（不挂起）+ 0.1s 后回退 seek 到句首（绝对+精确）
+    check('stylegate-eager-stream-writes-immediately',
+        env.props['sub-ass-style-overrides'] ~= nil
+        and env.props['sub-color'] == '#FFFFFF',
+        string.format('list=%s color=%s',
+            tostring(env.props['sub-ass-style-overrides']),
+            tostring(env.props['sub-color'])))
+    check('stylegate-eager-redisplay-seek-armed', #env.timers >= 1,
+        tostring(#env.timers))
+    env.timers[1]()   -- 第一个 timer = eager 回退 seek（flash 的 show-text 在其后）
+    local seek_seen = false
+    for _, c in ipairs(env.commands) do
+        if c[1] == 'seek' and c[3] == 'absolute+exact'
+            and tonumber(c[2]) and math.abs(tonumber(c[2]) - 3.26) < 0.01 then
+            seek_seen = true
+        end
+    end
+    check('stylegate-eager-seek-to-sub-start', seek_seen,
+        table.concat(env.commands and
+            (function() local t = {} for _, c in ipairs(env.commands) do
+                t[#t + 1] = c[1] end return t end)() or {}, ','))
+    r60h()
+
+    -- ⑩ eager 边界：句龄 >2s（回退幅度过大）回落挂起路径，不 seek
+    local r60i = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    env.props['playback-time'] = 8.0
+    env.props['sub-start'] = 5.0
+    env.props['sub-text'] = '长句子还在显示'
+    load_script()
+    env.messages['preset-apply']()
+    check('stylegate-eager-old-sentence-defers',
+        env.props['sub-ass-style-overrides'] == nil,
+        tostring(env.props['sub-ass-style-overrides']))
+    local seek2 = false
+    for _, c in ipairs(env.commands) do
+        if c[1] == 'seek' then seek2 = true end
+    end
+    check('stylegate-eager-old-sentence-no-seek', not seek2,
+        tostring(seek2))
+    r60i()
+
+    -- ⑪ eager 本地文件：立即写且绝不 seek（回退只属于流媒体）
+    local r60j = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['path'] = 'C:/videos/local-anime-01.mkv'
+    env.props['playback-time'] = 4.5
+    env.props['sub-start'] = 3.37
+    env.props['sub-text'] = '会合\n待ち合わせ'
+    load_script()
+    env.messages['preset-apply']()
+    local seek3 = false
+    for _, c in ipairs(env.commands) do
+        if c[1] == 'seek' then seek3 = true end
+    end
+    check('stylegate-eager-local-immediate-no-seek',
+        env.props['sub-ass-style-overrides'] ~= nil and not seek3,
+        string.format('list=%s seek=%s',
+            tostring(env.props['sub-ass-style-overrides'] ~= nil), tostring(seek3)))
+    r60j()
+
+    -- ⑫ eager 空档（sub-text 已空）：busy()==false，立即写且不 seek
+    local r60k = fresh_script_env()
+    set_tracks(false)
+    env.props['sid'] = 1
+    env.props['sub-ass-override'] = 'scale'
+    env.props['path'] = 'http://127.0.0.1:11500/play/eromanga-sensei-01.mkv'
+    env.props['playback-time'] = 4.5
+    env.props['sub-start'] = -1
+    env.props['sub-text'] = ''
+    load_script()
+    env.messages['preset-apply']()
+    local seek4 = false
+    for _, c in ipairs(env.commands) do
+        if c[1] == 'seek' then seek4 = true end
+    end
+    check('stylegate-eager-gap-immediate-no-seek',
+        env.props['sub-ass-style-overrides'] ~= nil and not seek4,
+        string.format('list=%s seek=%s',
+            tostring(env.props['sub-ass-style-overrides'] ~= nil), tostring(seek4)))
+    r60k()
 end)()
 
 for _, r in ipairs(restore50) do r() end

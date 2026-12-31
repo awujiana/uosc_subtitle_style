@@ -1781,3 +1781,16 @@ barfit_active()        -> false   -- 双语不使用黑边贴合的同倍率
 | 实现 | 三个写入点全部改走 `runtime.style_list_write`（`apply_style_channel` / `preserve_bilingual_now` / end-file），状态与函数挂既有 `runtime` 表（主 chunk 顶满 LuaJIT 200 局部量上限，**不得新增顶层 local**——开发期间两次踩坑：`local style_list_gate`、`local function gate_log` 都直接炸加载）；`SUBSTYLE_GATE_DEBUG=1` 输出 `[SLG]` WRITE/DEFER/FLUSH 时序 |
 | 单测 | `stylegate-*` 9 条：句中挂起 / 空档落盘+轮询停止 / 次轨句中挂起 / 19 tick 仍挂起、20 tick 兜底 / 暂停不计龄、恢复后兜底 / 加载链直写 / end-file 强制剥托管键 / **本地文件句中立即写**；总 **540 条全绿** |
 | 真机验证 | torrserver 真实流：首句双语全程 `sub="会合\…"`，差分直方图 **CN 950–990 与 JP 1000–1070 双带全程在场**；两次句中写入 `DEFER`（pt 3.37/3.47），落盘移至句间空档（pt 6.92 `FLUSH(gap)`，`sub=""`）；seek 回看正常。E2E 15 组 **374 条 PASS / 0 FAIL** |
+
+### 26.11 v1.0.23：第一句双语没有套上预设样式（套用类写入「立即生效 + 回退找回」）
+
+v1.0.22 写入门的遗留代价：自动预设的检测（像素采样）必须等第一句显示后才能跑，写入落在句中只能挂起到空档 → 第一句永远保持原样式（用户报障「没有应用上第一句」：报告 OSD 显示已套用、渲染未变，描边 `#4A4243` ≠ 预设 `#000000`）。
+
+| 项 | 内容 |
+| --- | --- |
+| 物理约束 | 流上句中换样式只有一条路：立即写（触发重建丢包）→ **seek 重 demux** 把已消费包重新投递给新解码器——用户原始报障「seek 回去就有了」即此机制；seek 目标点在 demuxer 回退缓存（默认 50MiB）内，不触发网络重缓冲 |
+| 回退目标 | `sub-text/ass-full` 的 Dialogue 行解析当前句**所有事件的最早起始时间 −0.1s**。⚠ 真机教训：用 `sub-start`+0.05 只找回日文、中字仍丢——单轨双语是 CN/JP 两个事件、起始可差零点几秒，目标落在某包之后且关键帧夹在中间时该包不会被重投；目标早于最早包则关键帧重读必然覆盖全部字幕包。ass-full 解析失败退回 `sub-start−0.3` |
+| 适用范围 | `runtime.style_list_apply_eager` 标记的「套用类」写入：`apply_preset`（自动检测 / 手动按键共用）、`set_font/size/bold/color/outline/outline_color`、`single-spacing`、`toggle-all`、`ass-fontsize-toggle`、`ass-pos-shift-toggle`。条件：流媒体 ∧ 句中（busy）∧ 句龄 ≤2s ∧ 未暂停；其余回落 `style_list_write` 原路径（本地立即 / 流上挂起）。暂停中不做 eager——seek 后字幕包不解码，画面字幕会消失 |
+| 单测 | `stylegate-eager-*` 4 条：流上句中立即写 + seek 到解析目标（3.36−0.1=3.26）/ 句龄 >2s 回落挂起且不 seek / 本地立即写不 seek / 空档立即写不 seek；总 **547 条全绿** |
+| 真机验证 | torrserver 流：EAGER-WRITE pt=3.44 → REDISPLAY-SEEK target=3.26（ass-full 解析 CN 3.36 / JP 3.44 取最早）→ 整句找回 `sub="待ち合わせ\n会合"`，CN 带（960–990 桶 ~1000px）与 JP 带（1000–1070）全程在场，seek 回看正常 |
+| 可见代价 | 套用瞬间播放位置回跳句龄（≤2s，一般 ~1.2s），音视频从句首重放一次 |

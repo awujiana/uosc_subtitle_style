@@ -850,6 +850,9 @@ end
 --   生效（暂停不计龄，落盘推迟到恢复播放后的空档）。
 --   适用范围（v1.0.22 定稿）：**仅流媒体**。本地文件一律立即写 —— 行为与
 --   v1.0.21 完全一致（E2E 374 项契约不回退）；流上句中写入才挂起。
+--   v1.0.23 补充「套用类」路径：预设/字体/颜色等用户可感知的样式变更在流上
+--   句中改为立即写 + 回退 seek 重 demux 找回当前句（见 style_list_eager_write），
+--   否则第一句永远套不上样式（检测必须等第一句的像素）。后台维护链仍挂起。
 --   门规则（流媒体）：播放中有事件正在显示（sub-text / secondary-sub-text
 --   非空）时写入挂起，等「两句之间的空档」再落盘；暂停时不计龄（画面静止，
 --   推迟无害，且暂停中落盘会清空画面字幕）；连续对白没有空档时最多
@@ -930,6 +933,10 @@ function runtime.style_list_reset()
         runtime.style_list_timer:kill()
         runtime.style_list_timer = nil
     end
+    if runtime.style_list_redisplay_timer then
+        runtime.style_list_redisplay_timer:kill()
+        runtime.style_list_redisplay_timer = nil
+    end
 end
 
 -- 带防丢句的写入；force=true 绕过空档判断（end-file 清场）
@@ -956,6 +963,75 @@ function runtime.style_list_write(value, force)
             end
         end)
     end
+end
+
+--------------------------------------------------------------------
+-- v1.0.23 套用类写入的「立即生效 + 回退找回」路径
+--   v1.0.22 门禁的代价：自动预设的检测（像素采样）必须等第一句显示后才能跑，
+--   写入落在句中只能挂起 → 第一句保持原样式（用户报障「没有应用上第一句」）。
+--   流上句中要让当前句立刻换样式，只有「立即写（触发重建丢包）→ seek 回句首
+--   强制重新 demux」一条路：seek 会把已消费的字幕包重新投递给新解码器（用户
+--   原始报障「seek 回去就有了」即此机制），当前句带新样式完整重显。
+--   适用：runtime.style_list_eager 标记的「套用类」写入（apply_preset 自动/
+--   手动、set_font/size/bold/color/outline 等用户操作）。条件（全部满足才走）：
+--   流媒体 ∧ 句中（busy）∧ 能读到 sub-start ∧ 句龄 ≤ 2s（回退幅度有界）。
+--   其余情况回落 style_list_write 原路径（本地立即 / 流上挂起）。
+--   回退 seek 的可见代价：播放位置回跳句龄（≤2s，一般 ~1.2s），音视频从句首
+--   重放；目标点在 demuxer 回退缓存内（默认 50MiB），不触发网络重缓冲。
+function runtime.style_list_eager_write(value)
+    local pt = mp.get_property_number('playback-time', -1) or -1
+    local sub_start = mp.get_property_number('sub-start', -1) or -1
+    local eligible = runtime.style_list_busy() and sub_start >= 0
+        and (pt - sub_start) <= 2.0
+        and not mp.get_property_bool('pause', false)
+    if not eligible then
+        return runtime.style_list_write(value)
+    end
+    -- 回退目标 = 当前句**所有事件**的最早起始时间 − 0.1s。⚠ 不能用 sub-start+ε：
+    -- 单轨双语是 CN/JP 两个事件（起始可能相差零点几秒），mpv 的 sub-start 未必
+    -- 是最早的那个，且目标若落在某包之后、关键帧又夹在中间，该包就不会被重投
+    -- （真机实证：target=sub-start+0.05 只找回日文、中字仍丢）。目标早于最早包
+    -- 则 seek 的关键帧重读必然覆盖全部字幕包。ass-full 解析失败时退回 sub-start。
+    local target = sub_start - 0.3
+    local full = mp.get_property('sub-text/ass-full')
+    if type(full) == 'string' and full ~= '' then
+        local earliest
+        for line in full:gmatch('[^\r\n]+') do
+            local start_text = line:match('^%s*Dialogue:%s*[^,]+,([^,]*),')
+            if start_text then
+                local h, m, s = start_text:match('^(%d+):(%d+):([%d%.]+)$')
+                if h and m and s then
+                    local t = tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+                    if t and (not earliest or t < earliest) then earliest = t end
+                end
+            end
+        end
+        if earliest then target = math.max(0, earliest - 0.1) end
+    end
+    runtime.gate_log('EAGER-WRITE', string.format('#=%d elapsed=%.2f target=%.3f',
+        #value, pt - sub_start, target))
+    runtime.style_list_flush()
+    mp.set_property_native('sub-ass-style-overrides', value)
+    if runtime.style_list_redisplay_timer then
+        runtime.style_list_redisplay_timer:kill()
+    end
+    -- 0.1s 后回退 seek：让属性触发的解码器重建先落定，seek 重 demux 时新解码器
+    -- 必读到新列表；重投的当前句即带新样式。定时器引用必须持有（GC 停摆教训）。
+    runtime.style_list_redisplay_timer = mp.add_timeout(0.1, function()
+        runtime.style_list_redisplay_timer = nil
+        runtime.gate_log('REDISPLAY-SEEK', string.format('target=%.3f', target))
+        mp.commandv('seek', string.format('%.3f', target), 'absolute+exact')
+    end)
+end
+
+-- 「套用类」用户操作标记：标记期间的样式表写入走 eager 路径（见上）。
+-- pcall 保证链中报错也不会把标记泄漏给后续后台写入。
+function runtime.style_list_apply_eager(fn, ...)
+    runtime.style_list_eager = true
+    local ok, res = pcall(fn, ...)
+    runtime.style_list_eager = nil
+    if not ok then error(res, 0) end
+    return res
 end
 
 local function style_equal(a, b)
@@ -1533,7 +1609,12 @@ local function apply_style_channel(target_style)
     end
     for _, v in ipairs(want) do merged[#merged + 1] = v end
     if not same_list(cur_list, merged) then
-        runtime.style_list_write(merged)
+        if runtime.style_list_eager then
+            -- v1.0.23：套用类（预设/字体/颜色等）写入立即生效并回退找回当前句
+            runtime.style_list_eager_write(merged)
+        else
+            runtime.style_list_write(merged)
+        end
     end
     return old_font_signature ~= font_override_signature(merged)
 end
@@ -2040,7 +2121,7 @@ end
 local function set_font(v, quiet)
     cur().font = v
     cur().auto = false
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         local text = track_name() .. (v and ('字体：' .. v) or '字体：恢复字幕原样')
@@ -2054,7 +2135,7 @@ end
 local function set_size(v, quiet)
     cur().size = v
     cur().auto = false
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         if v then
@@ -2074,7 +2155,7 @@ end
 local function set_bold(v, quiet)
     cur().bold = v
     cur().auto = false
-    apply_all(true)
+    runtime.style_list_apply_eager(apply_all, true)
     save_state()
     if not quiet then
         local what
@@ -2088,7 +2169,7 @@ end
 local function set_color(c, quiet)
     cur().color = c
     cur().auto = false
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         local label = c
@@ -2105,7 +2186,7 @@ end
 local function set_outline(v, quiet)
     cur().outline = v
     cur().auto = false
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         local label
@@ -2123,7 +2204,7 @@ end
 local function set_outline_color(c, quiet)
     cur().outline_color = c
     cur().auto = false
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         local label = c
@@ -2939,7 +3020,9 @@ local function apply_preset(quiet, is_auto)
     if preset.size then t.size = preset.size end
     if preset.bold ~= nil then t.bold = preset.bold end
     t.auto = is_auto == true
-    apply_all(true, true)
+    -- v1.0.23：预设套用（自动检测 / 手动按键）属「套用类」写入——流上句中
+    -- 立即生效并回退找回当前句，第一句就带上预设样式（v1.0.22 只能挂起到空档）
+    runtime.style_list_apply_eager(apply_all, true, true)
     save_state()
     if not quiet then
         flash(track_name() .. ' 已套用预设样式')
@@ -3620,7 +3703,7 @@ mp.register_script_message('size-step', function(v)
 end)
 mp.register_script_message('ass-fontsize-toggle', function()
     runtime.ass_fontsize = not runtime.ass_fontsize
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     flash(runtime.ass_fontsize and '内封定位字幕缩放/字号通道：开（\\pos 字幕可缩放）'
         or '内封定位字幕缩放/字号通道：关（回到原生 sub-scale）')
 end)
@@ -3628,7 +3711,7 @@ end)
 -- MANAGED_OVERRIDE_KEYS 里一并清掉，\pos 字幕回到 ASS 原始定位。
 mp.register_script_message('ass-pos-shift-toggle', function()
     runtime.ass_pos_shift = not runtime.ass_pos_shift
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     flash(runtime.ass_pos_shift
         and '内封定位字幕可下移：开（1% 微调与黑边贴合同步作用于 \\pos 字幕）'
         or '内封定位字幕可下移：关（\\pos 字幕保持原始定位）')
@@ -3674,7 +3757,7 @@ mp.register_script_message('single-spacing', function(mode)
     if mode ~= 'legacy' and mode ~= 'native' then mode = 'native' end
     preset.single_spacing = mode
     save_preset()
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     if refresh_menu then refresh_menu() end
     flash(mode == 'legacy' and '双语行距预设：旧版宽松（已保存，此后自动套用）'
         or '双语行距预设：原版紧贴（已保存，此后自动套用）')
@@ -3703,7 +3786,7 @@ end)
 mp.register_script_message('toggle-all', function()
     runtime.override_all = not runtime.override_all
     -- 开关直接决定列表里有没有 PrimaryColour/FontName，必须重新应用一次
-    apply_all(true, true)
+    runtime.style_list_apply_eager(apply_all, true, true)
     flash(runtime.override_all and '顶部/定位字幕一并改样式：开（主/次轨同变）'
         or '顶部/定位字幕一并改样式：关（只改普通对白，保持分轨）')
 end)
