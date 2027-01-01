@@ -16,11 +16,11 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/uosc_subtitle_style.lua` | 唯一运行时脚本；文件头 `-- @version: 1.0.26` 是本地版本依据 |
+| `scripts/uosc_subtitle_style.lua` | 唯一运行时脚本；文件头 `-- @version: 1.0.27` 是本地版本依据 |
 | `script-opts/uosc_subtitle_style.conf` | 52 项配置，键集合与脚本 `o` 表严格对齐（含 v1.0.15 `ass_pos_shift_max`） |
 | `docs/uosc-subtitle-style-architecture.md` | 数据模型、mpv 能力矩阵、应用引擎、真机实证结论（§20 v1.0.11 位移 / 报告开关，§21 v1.0.12 切轨补偿 / 多行盒高 / 自动样式迁移，§22 v1.0.13 跨文件状态与切轨重检，§23 v1.0.15 画面边界守护，§24 v1.0.16 中日双语字号层级，§25 v1.0.17 淡入淡出不采样 / 报告独立 OSD 层，§26 v1.0.18 单轨双语按 Style 排版） |
 | `docs/api-uosc-subtitle-style.md` | 对外 API v1.0.0 契约（字段表 / 协议 / 白名单 30 个 / 错误码；§3 含 v1.0.13 `internal_tracks`、v1.0.15 `ass_y_limit`） |
-| `tools/sub-style-test.lua` | 558 条单测，stub 掉 mpv API |
+| `tools/sub-style-test.lua` | 560 条单测，stub 掉 mpv API |
 | `tools/sub-style-conf-verify.py` | conf 静态门禁（复算 mpv 解析语义） |
 | `tools/sub-style-e2e.py` | 真机 E2E 编排，自动识别生产 / 独立两种布局 |
 | `tools/sub-style-probe*.lua` | 各阶段真机探针（分轨 / 预设 / 定位 / 黑边 / 字号 / API / 位移与报告开关 / 画面边界） |
@@ -58,7 +58,7 @@
 
 - **通用门禁**（判据 = 退出码 + 汇总行，不要只看 tail）：
   - `luajit tools/lua-syntax-check.lua` → `FAIL 0`（42 个文件）
-  - `luajit tools/sub-style-test.lua` → `SUMMARY sub-style-test pass=558 fail=0 ALL_OK`
+  - `luajit tools/sub-style-test.lua` → `SUMMARY sub-style-test pass=560 fail=0 ALL_OK`
   - `python tools/sub-style-conf-verify.py` → `SUMMARY sub-style-conf-verify PASS fail=0`（52 项）
   - `MPV_EXE=/path/to/mpv.exe python tools/sub-style-e2e.py` → `SUMMARY sub-style-e2e PASS fail=0`（15 组 5a–5o、374 条 PASS；生产整合包预计 381 条；`SUBSTYLE_STAFF_API=0` 跳过职员表断言）
 - **改 README / 文档**：核对本地相对链接全部存在、标题无 VS16、目录锚点与 `sec-N` 一一对应。

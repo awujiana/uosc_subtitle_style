@@ -1830,3 +1830,14 @@ v1.0.24 上线后用户三图对照发现两处回归：正确套用版与原片
 | 修复 | 预判硬边界 `playback-time ≤ 1.0 ∧ not style_list_busy()`；续播 / 定位起播一律跳过，交回原像素检测 + v1.0.23 eager 回退 seek 重 demux |
 | 竞态兜底 | 若预判调用期内首句到达产生 `runtime.style_list_pending`，清空挂起值并立即 `style_list_eager_write(pending)`，不静默挂起 |
 | 验证 | 单测 **558 条全绿**（新增 `early-preapply-resume-not-early`）；真实流 `start=20.32/sid=1` 复现→修复：检测链 EAGER-WRITE / REDISPLAY-SEEK 后白字黑边生效、中日语双行完整、原生紧贴几何 |
+
+### 26.15 v1.0.27：非对白字幕守卫（前面有 OP / 前段无对白时正片不套用）
+
+用户报障：前面有 OP 或前段没有对白字幕时，正片对白（如 01:33「原来只是个光会耍嘴皮子的杂碎」）仍是原灰紫描边。复现片（OP Style `OP - CN` 白字黑边 0.5–5.5s → 对白 Style `Dial-CN` 白字 `#4A4243` 7s 起）证明 v1.0.26 首检采 OP 判「标准黑白」并锁死 `inspect_done=true`，对白出现后检测链不再运行；「前段没有对白字幕」实为片头只有 Staff / Title / Screen 等非对白字幕，同一锁死机制。
+
+| 项 | 内容 |
+| --- | --- |
+| 守卫 | `runtime.current_subtitle_is_non_dialogue()` 解析 `sub-text/ass-full` 的 `Dialogue:` 第 4 列 Style 名，仅当全部命中 `runtime.non_dialogue_ass_style`（OP/ED/IN/Staff/Title/Screen/Note/Sign/Top 等）时返回 true；解析不到 Style 时返回 false，保持旧行为 |
+| 检测链 | `run_inspect` 与 `sub-text` 观察器遇非对白段跳过采样、不置 `inspect_done`、不消耗 `inspect_total` / `inspect_attempts`，按 `inspect_retry_delay` 有界等待（900 次）；`runtime.early_preapplied` 为真时短路像素检测；`file-loaded` / 切轨经 `style_list_reset` 清零 `non_dialogue_wait` |
+| 加载期预判 | `pt ≤ 1.0` 冷启动硬边界不变；允许「句中但全为非对白」时仍走零 seek ASS 头预判 |
+| 验证 | 单测 **560 条全绿**（T62 两条：`non-dialogue-op-not-locked` / `non-dialogue-then-dialogue-applies-preset`）；复现片 7.08s 正片对白即写入 `PrimaryColour=&H00FFFFFF` / `OutlineColour=&H00000000`；真实流冷启动零 seek 预判、定位起播 EAGER-WRITE + REDISPLAY-SEEK 均完好；E2E 15 组 **374 条 PASS / 0 FAIL** |
