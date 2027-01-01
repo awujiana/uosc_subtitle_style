@@ -7,7 +7,7 @@
 
 ### 修复
 
-- **v1.0.29 清理不必要的兼容与兜底（几何未知窗口统一 + 死兜底移除）**：v1.0.28 为保留本地文件「加载链即写叠层」的旧行为，把几何未知窗口写成 `runtime.single_geometry_unknown = runtime.style_list_stream()`（本地文件恒 false），并保留 T64/E2E 旧契约——属于不必要的兼容分支。现移除：`style_list_reset()` 对新文件一律置 true，`reinspect_track()` 换轨置 true，流媒体与本地文件统一在首句判定出 CN/JP 几何（layered 或 ≥2 行对白）之前只写配色、不写 `MarginV` / `JP.Fontsize` 叠层。同时修复该窗口下的补写时机：首句双行且 `natural=false`（中文在前，与默认值相同）时，清除几何未知标志后必须补一次 `apply_all(false)` + `nudge_reconfigure()`，否则叠层要等下一次触发才写（T64 默认几何用例暴露）。另删除几处不可达兜底：`single_style` 四个已初始化字段上的 `or` 默认值、`preset and` 空值保护、`dual_layout_scale` 类型回退，以及加载期预判里冗余的 `single_geometry_unknown = true`（reset 已置位，且若首句已判定几何则不应回退为未知）。另补 `runtime.geometry_undeterminable()`：图片型视频（`current-tracks/video.image=true`）mpv 恒不填 `sub-text`，几何永远无法判定，此时不阻塞默认叠层（E2E 5o layout 轮单帧图片夹具暴露）。单测 569 → 574 条（新增 T72 本地文件几何窗口 4 条、T64 补 `t64-file-loaded-reopens-geometry-window`；T64/T65 夹具在 file-loaded 后补首句双行对白以模拟真实到达），E2E 374 条。
+- **v1.0.29 清理不必要的兼容与兜底（几何未知窗口统一 + 死兜底移除）**：v1.0.28 为保留本地文件「加载链即写叠层」的旧行为，把几何未知窗口写成 `runtime.single_geometry_unknown = runtime.style_list_stream()`（本地文件恒 false），并保留 T64/E2E 旧契约——属于不必要的兼容分支。现移除：`style_list_reset()` 对新文件一律置 true，`reinspect_track()` 换轨置 true，流媒体与本地文件统一在首句判定出 CN/JP 几何（layered 或 ≥2 行对白）之前只写配色、不写 `MarginV` / `JP.Fontsize` 叠层。同时修复该窗口下的补写时机：首句双行且 `natural=false`（中文在前，与默认值相同）时，清除几何未知标志后必须补一次 `apply_all(false)` + `nudge_reconfigure()`，否则叠层要等下一次触发才写（T64 默认几何用例暴露）。另删除几处不可达兜底：`single_style` 四个已初始化字段上的 `or` 默认值、`preset and` 空值保护、`dual_layout_scale` 类型回退，以及加载期预判里冗余的 `single_geometry_unknown = true`（reset 已置位，且若首句已判定几何则不应回退为未知）。另补 `runtime.geometry_undeterminable()`：图片型视频（`current-tracks/video.image=true`）mpv 恒不填 `sub-text`，几何永远无法判定，此时不阻塞默认叠层（E2E 5o layout 轮单帧图片夹具暴露）。另修正 5o 竖排职员表夹具（用户截图指正「左边的字不可读，应竖着」）：mpv/libass 对单行 `@` 文本把 8 个字按横向步进画在同一行、字形互相重叠；夹具事件改为逐字 `\N` 排成竖列，探针 `stats()` 单独统计左侧 25% 区域 bbox 并新增 `bl-vertical-staff-column`（高 ≥ 2×宽）断言，同时把左侧竖排像素从对白分带中排除。单测 569 → 574 条（新增 T72 本地文件几何窗口 4 条、T64 补 `t64-file-loaded-reopens-geometry-window`；T64/T65 夹具在 file-loaded 后补首句双行对白以模拟真实到达），E2E 374 → 375 条。
 
 - **v1.0.28 07 集「一开始长上下间距、后面又变回原字幕样式」**：用户报障并确认是 07 集（torrserver 流 `cth082fqkod7vdzfp`，`sub-ass-extradata` 与 03 集同款灰紫描边 `#4A4243`，首句为片头单行屏幕字「小 钢 珠」pt=0.04，对白从 pt=2.84 起）。真机复现两条路径：① 冷启动：预判写配色后，首句单行「小 钢 珠」到达时 `ass_note_text` 过早清除 `single_geometry_unknown`，重播时 `single_language_style_entries()` 按默认分支写入 `Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44`（挂起到 pt=2.67 落盘），对白「能不能别约在这里见面」显示长上下间距 + 缩小日文（用户图 1）；② 续播（`start=5.238`）：`file-loaded` 加载链直接写叠层（无配色），空档 `FLUSH #=0` 清空 → 变回原样式紧贴（用户图 2），随后检测链才 EAGER 套用。修复：`runtime.single_geometry_unknown` 语义改为「流媒体几何尚未判定」——`style_list_reset()` 在流媒体置 true（本地保持 false），`ass_note_text` 不再一进来就清标志，仅在 layered 判定成功或拿到 ≥2 行对白（natural 判定完成）时清除；期间 `single_language_style_entries()` 返回 `{}`，只写配色不写叠层；`reinspect_track()` 换轨时重新置 true。单测新增 T71 六条（`geo-unknown-preapply-no-layout` / `geo-unknown-single-line-no-layout` / `geo-unknown-layered-no-layout` / `geo-unknown-resume-load-no-layout` / `geo-known-natural-no-layout` / `geo-known-same-layer-writes-layout`），总 **569 条全绿**；07 集冷启动与续播 GPU 截屏确认「能不能别约在这里见面」「而且我讨厌小钢珠」均为白字纯黑描边 + 原生紧贴行距，无叠层、无「叠层→原样」跳变；E2E **374 条 PASS / 0 FAIL**。
 
@@ -32,7 +32,7 @@
 
 ### 验证
 
-- 单测 **574 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
+- 单测 **574 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **375 条 PASS / 0 FAIL**（生产整合包预计 382 条）；真实流（torrserver）首句双语验证通过。
 
 ## [1.0.20] - 2026-12-31
 

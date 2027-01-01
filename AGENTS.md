@@ -60,7 +60,7 @@
   - `luajit tools/lua-syntax-check.lua` → `FAIL 0`（42 个文件）
   - `luajit tools/sub-style-test.lua` → `SUMMARY sub-style-test pass=574 fail=0 ALL_OK`
   - `python tools/sub-style-conf-verify.py` → `SUMMARY sub-style-conf-verify PASS fail=0`（52 项）
-  - `MPV_EXE=/path/to/mpv.exe python tools/sub-style-e2e.py` → `SUMMARY sub-style-e2e PASS fail=0`（15 组 5a–5o、374 条 PASS；生产整合包预计 381 条；`SUBSTYLE_STAFF_API=0` 跳过职员表断言）
+  - `MPV_EXE=/path/to/mpv.exe python tools/sub-style-e2e.py` → `SUMMARY sub-style-e2e PASS fail=0`（15 组 5a–5o、375 条 PASS；生产整合包预计 382 条；`SUBSTYLE_STAFF_API=0` 跳过职员表断言）
 - **改 README / 文档**：核对本地相对链接全部存在、标题无 VS16、目录锚点与 `sec-N` 一一对应。
 - **发版**：`version.json` / `@version` / tag 三处一致 → 门禁全绿 → 提交推送 → `gh release create vX.Y.Z` 上传**两个直接文件**（`uosc_subtitle_style.lua`、`uosc_subtitle_style.conf`），不打包 zip。
 - **提交**：`git status` 确认不含运行时 `uosc-subtitle-style-*.json`、`*.log`、临时复制的 `scripts/uosc/`。

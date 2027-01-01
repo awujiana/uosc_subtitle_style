@@ -1869,4 +1869,5 @@ v1.0.28 把几何未知窗口限定为流媒体（`style_list_reset()` 写 `runt
 | 单语样式兜底 | `single_style.jp_size_ratio or 0.85` / `outline_cap or 3` / `line_gap_ratio or 0.04` / `min_line_gap or 2`、`preset and preset.single_spacing`、`dual_layout_scale` 类型回退 | 删除（`single_style` 初始化即含这四项，`preset` 恒为表，`dual_layout_scale` 由 conf 数字项解析；范围仍由 `clamp(SCALE_MIN, SCALE_MAX)` 守护） |
 | 保留的「仅流媒体」分支 | 样式表写入门、eager 回退 seek、加载期 ASS 头预判 | 保留：前两者因为本地文件字幕包可重读、重建不丢句；预判是流媒体零回跳 seek 的优化，本地文件走原检测链无代价 |
 | 图片型视频例外 | 无（本地加载链直接写叠层，恰好掩盖） | 新增 `runtime.geometry_undeterminable()`：`current-tracks/video.image=true` 时 mpv 恒不填 `sub-text` / `sub-text-ass` / `sub-text/ass-full`，几何无法判定，窗口不得阻塞默认叠层（否则图片 + 内封双语 ASS 的定向排版永久失效；E2E 5o layout 轮单帧图片夹具暴露） |
-| 验证 | 569 条 | 单测 **574 条全绿**（新增 T72 本地文件几何窗口 4 条：加载无叠层 / 单行无叠层 / CN 在前双行即写叠层 / 图片型视频不阻塞；T64 补 `t64-file-loaded-reopens-geometry-window`，T64/T65 夹具在 file-loaded 后补首句双行对白）；E2E 15 组 **374 条 PASS / 0 FAIL** |
+| 5o 竖排夹具修正 | 单行 `@` 文本被 libass 横向重叠成不可读宽扁条 | 夹具事件改逐字 `\N` 竖列；探针 `stats()` 单独统计左侧 25% 区域 bbox、新增 `bl-vertical-staff-column`（高 ≥ 2×宽，实测 `count=604 bbox=14x74`），左侧竖排像素不再计入对白分带 |
+| 验证 | 569 条 | 单测 **574 条全绿**（新增 T72 本地文件几何窗口 4 条：加载无叠层 / 单行无叠层 / CN 在前双行即写叠层 / 图片型视频不阻塞；T64 补 `t64-file-loaded-reopens-geometry-window`，T64/T65 夹具在 file-loaded 后补首句双行对白）；E2E 15 组 **375 条 PASS / 0 FAIL** |
