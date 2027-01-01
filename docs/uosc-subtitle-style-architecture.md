@@ -1849,10 +1849,24 @@ v1.0.24 上线后用户三图对照发现两处回归：正确套用版与原片
 | 路径 | 现象 | 根因 | 修复 |
 | --- | --- | --- | --- |
 | 冷启动（pt≈0 预判） | pt=2.71 样式表 = 叠层 + 配色 → 「能不能别约在这里见面」长上下间距 + 缩小日文（图 1） | 首句单行到达时 `ass_note_text` 立即清 `single_geometry_unknown`，此时 layered / natural 尚未判定，`single_language_style_entries()` 按默认分支写 `Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44` | `single_geometry_unknown` 只在 layered 判定成功或拿到 ≥2 行对白（natural 判定完成）时清除；单行/空档期间保持 true，只写配色不写叠层 |
-| 续播（start=5.238） | pt=5.24 样式表 = 叠层（无配色）→ pt=6.42 空档清空 → 原样式紧贴（图 2）→ 之后才 EAGER 写配色 | `file-loaded` 加载链在几何未知时直接写叠层，空档 `FLUSH #=0` 清空造成「叠层→原样→黑边」跳变 | `style_list_reset()` 对流媒体置 `single_geometry_unknown=true`（本地保持 false，保留 T64/E2E 契约）；`reinspect_track()` 换轨重新置 true |
+| 续播（start=5.238） | pt=5.24 样式表 = 叠层（无配色）→ pt=6.42 空档清空 → 原样式紧贴（图 2）→ 之后才 EAGER 写配色 | `file-loaded` 加载链在几何未知时直接写叠层，空档 `FLUSH #=0` 清空造成「叠层→原样→黑边」跳变 | `style_list_reset()` 置 `single_geometry_unknown=true`；`reinspect_track()` 换轨重新置 true。v1.0.28 当时只对流媒体开窗（本地文件保留旧行为），该兼容分支已在 v1.0.29 移除 |
 
 | 验证 | 结果 |
 | --- | --- |
 | 单测 | **569 条全绿**（T71 六条：预判无叠层 / 单行无叠层 / layered 无叠层 / 续播加载链无叠层 / natural 无 MarginV / 同 Layer 判定后才写叠层） |
 | 真机 07 集 | 冷启动与续播 GPU 截屏：`能不能别约在这里见面`、`而且我讨厌小钢珠` 均白字纯黑描边 + 原生紧贴行距；`STYLE` 全程只有 `PrimaryColour=&H00FFFFFF \| OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` 叠层 |
 | E2E | 15 组 **374 条 PASS / 0 FAIL** |
+
+### 26.17 v1.0.29：几何未知窗口统一与不必要兜底清理
+
+v1.0.28 把几何未知窗口限定为流媒体（`style_list_reset()` 写 `runtime.style_list_stream()`），本地文件仍走加载链直写叠层——目的只是保留本地文件旧行为与 T64 / E2E 契约，属于不必要的兼容分支。v1.0.29 移除该分支并把相关兜底清理干净：
+
+| 项目 | v1.0.28 | v1.0.29 |
+| --- | --- | --- |
+| 几何未知标志初始化 | 仅流媒体新文件置 true | 流媒体与本地文件统一：`style_list_reset()` 一律置 true，`reinspect_track()` 换轨置 true；`runtime.single_geometry_unknown` 初值即 true |
+| 清除条件 | layered 判定成功或拿到 ≥2 行对白 | 不变；另修复首句双行且 `natural=false`（中文在前，与默认值相同）时清除标志后不触发应用的缺口——补一次 `apply_all(false)` + `nudge_reconfigure()` |
+| 加载期预判内赋值 | 预判入口再写一次 `single_geometry_unknown = true` | 删除：reset 已置位；若首句已判定几何，预判不得把它回退为未知 |
+| 单语样式兜底 | `single_style.jp_size_ratio or 0.85` / `outline_cap or 3` / `line_gap_ratio or 0.04` / `min_line_gap or 2`、`preset and preset.single_spacing`、`dual_layout_scale` 类型回退 | 删除（`single_style` 初始化即含这四项，`preset` 恒为表，`dual_layout_scale` 由 conf 数字项解析；范围仍由 `clamp(SCALE_MIN, SCALE_MAX)` 守护） |
+| 保留的「仅流媒体」分支 | 样式表写入门、eager 回退 seek、加载期 ASS 头预判 | 保留：前两者因为本地文件字幕包可重读、重建不丢句；预判是流媒体零回跳 seek 的优化，本地文件走原检测链无代价 |
+| 图片型视频例外 | 无（本地加载链直接写叠层，恰好掩盖） | 新增 `runtime.geometry_undeterminable()`：`current-tracks/video.image=true` 时 mpv 恒不填 `sub-text` / `sub-text-ass` / `sub-text/ass-full`，几何无法判定，窗口不得阻塞默认叠层（否则图片 + 内封双语 ASS 的定向排版永久失效；E2E 5o layout 轮单帧图片夹具暴露） |
+| 验证 | 569 条 | 单测 **574 条全绿**（新增 T72 本地文件几何窗口 4 条：加载无叠层 / 单行无叠层 / CN 在前双行即写叠层 / 图片型视频不阻塞；T64 补 `t64-file-loaded-reopens-geometry-window`，T64/T65 夹具在 file-loaded 后补首句双行对白）；E2E 15 组 **374 条 PASS / 0 FAIL** |

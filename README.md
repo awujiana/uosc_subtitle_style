@@ -12,7 +12,7 @@
 <h1>MPV 内封字幕样式快速切换</h1>
 <h2>uosc_subtitle_style</h2>
 
-<strong>基于 uosc 菜单，主 / 次字幕（双语）分轨管理 · v1.0.28</strong>
+<strong>基于 uosc 菜单，主 / 次字幕（双语）分轨管理 · v1.0.29</strong>
 
 </div>
 
@@ -26,7 +26,7 @@
 
 - [🚀 项目简介](#sec-1)
 - [✨ 核心特色](#sec-2)
-- [🆕 v1.0.6 – v1.0.28 更新要点](#sec-15)
+- [🆕 v1.0.6 – v1.0.29 更新要点](#sec-15)
 - [🖼 展示图](#sec-3)
 - [📦 安装 / 快速开始](#sec-4)
 - [🎮 使用说明](#sec-5)
@@ -76,7 +76,7 @@
 | 无 uosc 降级 | 未检测到 uosc 时菜单降级为位置循环切换 + OSD 文本列表 |
 
 <a id="sec-15"></a>
-## 🆕 v1.0.6 – v1.0.28 更新要点
+## 🆕 v1.0.6 – v1.0.29 更新要点
 
 | 版本 | 关键变更 |
 | --- | --- |
@@ -93,6 +93,7 @@
 | v1.0.16 | 修复「**中日双语字幕被自动转成同字号、两行贴在一起**」：共享 ASS `Fontsize` / `PlayResY` 会把字幕组原本「中文大、日文小」的层级压平。识别为中日双语后关闭这两个共享通道：双轨交给 mpv 原生 `secondary-sub-scale`（默认 0.8）缩小日语、`sub-pos`（默认差 25%）拉开距离；单轨双语从 Style 名或对白里的假名+汉字识别，完全保留 ASS 原始字号与行距。轨道标题新增「简体中文 / 日本語」等非 ISO 语言码识别；单测 446 → 458 条 |
 | v1.0.21 | 双语行距预设可选择并持久生效：菜单新增「双语行距预设：原版紧贴 / 旧版宽松」，选择写入 `uosc-subtitle-style-preset.json` 的 `single_spacing`，此后自动套用统一按所选预设排版；旧版宽松恢复此前显式叠层 `MarginV` 与日文缩小（分层事件下 `CN.MarginV=62 / JP.Fontsize=44`），原版紧贴保持字幕组原生几何。本轮单测 529 条、E2E 374 条 |
 | v1.0.22 | 修复「**初次打开流媒体视频转预设样式时丢失第一句双语字幕的中字**，跳回去重播才有」（torrserver / CR WEB-DL 真机实证）：句中写 `sub-ass-style-overrides` 触发字幕解码器重建，流上已消费字幕包不可重读，首句中字整句丢失。新增**仅流媒体生效的样式表写入门**：句中写入挂起为 pending，0.25s 轮询在句间空档落盘，连续对白 20 tick（5s）兜底，暂停不计龄，挂起值供后写者合并；加载链与 end-file 仍立即写；本地文件一律立即写、行为与 v1.0.21 完全一致（`SUBSTYLE_GATE_DEBUG=1` 可输出门禁时序）。另修复 E2E 多 Cluster 夹具簇内块序（字幕块须先于同簇视频帧，否则暂停首帧 / 起播 2s 内 `sub-text` 恒空）。单测 529 → 540 条、E2E 374 条、真实流首句双语验证通过 |
+| v1.0.29 | 清理不必要的兼容与兜底：v1.0.28 只为保留本地文件旧行为而把「几何未知窗口」限定在流媒体（`single_geometry_unknown = style_list_stream()`），现移除该分支——**流媒体与本地文件统一**，新文件 / 换轨在首句判定出 CN/JP 排版几何（layered 或双行对白）之前一律不写 `MarginV` / `JP.Fontsize` 叠层，只写配色；首句双行且中文在前（`natural=false`，与默认值相同）时补一次 `apply_all` 立即写叠层，不再等下一次触发。同时删除几处不可达兜底：`single_style` 四个已初始化字段的 `or` 默认值、`preset and` 空值保护、`dual_layout_scale` 类型回退，以及加载期预判里冗余的 `single_geometry_unknown = true`。图片型视频（`current-tracks/video.image=true`，mpv 恒不填 `sub-text`、无法判定几何）不阻塞默认叠层，保住图片 + 内封双语 ASS 的定向排版。单测 569 → 574 条（T72 本地文件几何窗口 4 条 + T64 补 `t64-file-loaded-reopens-geometry-window`），E2E 374 条 |
 | v1.0.28 | 修复 07 集「先长上下间距、后变回原字幕样式」：① **长间距**——流媒体加载期/续播在首句判定出 CN/JP 排版几何（layered / natural / 双行）之前，`single_language_style_entries()` 写出了 `Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44` 叠层，首句单行（如片头屏幕字「小 钢 珠」）或续播首句尚未到达时尤易触发；现 `runtime.single_geometry_unknown` 在流媒体新文件/切轨时置 true，仅当 `ass_note_text` 真正判定出 layered 或拿到双行对白才清除，期间一律只写配色不写叠层。② **后变原样式**——续播加载链先写叠层、空档清空后再由检测链 EAGER 套用，出现「叠层 → 空样式表 → 配色」跳变；现加载链即不写叠层，样式表从原样直接切到配色。本地文件保留加载链即写叠层的原行为。单测 563 → 569 条（T71 六条），E2E 374 条；07 集冷启动与续播（start=5.24）GPU 截屏确认两句均为白字黑边 + 原生紧贴行距 |
 | v1.0.27 | 修复**前面有 OP / 前段只有非对白字幕时，正片对白不自动套用预设**：检测链曾把 OP 歌词 / Staff / Title / ED 等非对白字幕当作对白采样，一旦判「标准黑白」就 `inspect_done=true` 锁死，之后真正的灰紫对白永不重检。新增 `runtime.current_subtitle_is_non_dialogue()`（解析 `sub-text/ass-full` 的 `Dialogue:` Style 名，全部命中 `non_dialogue_ass_style` 才判非对白），`run_inspect` 与 `sub-text` 观察器在非对白段跳过采样/不消耗重试额度，按 `inspect_retry_delay` 有界等待主对白；加载期预判放行 pt≤1 的非对白句中窗口，`early_preapplied` 时短路像素检测。单测 558 → 563 条（T70：OP/ED→对白，含 ED 后小剧场有空档与无空档紧接），E2E 374 条；复现片与真实流冷启动/定位起播均验证通过 |
 | v1.0.26 | 修复**断点续播 / 定位起播时自动预设不生效**：`save-position-on-quit` 恢复的起点上 `sub-ass-extradata` 与首句几乎同时到达，v1.0.25 的加载期预判把配色写入挂起到空档（或因解码器重建与 CN/JP 包投递撞车只找回日文），当前句仍是原灰紫描边「没变化」。现预判严格限定真正冷启动窗口（`playback-time ≤ 1s` 且未进句中）；续播/定位起播一律交回原像素检测 + v1.0.23 eager 回退 seek 重 demux，若预判调用期内首句竞态到达导致挂起则立即接管挂起值走 eager 找回当前句。单测 557 → 558 条，E2E 374 条；真实流断点续播（start=20.32/sid=1）验证预设白字黑边生效、双语完整、原生紧贴几何 |
@@ -393,7 +394,7 @@ v1.0.7 – v1.0.16 新增的键（完整清单与注释见 conf 文件）：
 # 1. Lua 语法门禁（递归检查全部 .lua）
 luajit tools/lua-syntax-check.lua
 
-# 2. 单元测试（569 条断言，stub 掉 mpv API，任意目录可跑）
+# 2. 单元测试（574 条断言，stub 掉 mpv API，任意目录可跑）
 luajit tools/sub-style-test.lua
 
 # 3. conf 静态门禁（按 mpv 解析语义复算：键集合 / 布尔 / 数值 / 字符串含 # ）
