@@ -7,9 +7,11 @@
 
 ### 修复
 
+- **v1.0.28 07 集「一开始长上下间距、后面又变回原字幕样式」**：用户报障并确认是 07 集（torrserver 流 `cth082fqkod7vdzfp`，`sub-ass-extradata` 与 03 集同款灰紫描边 `#4A4243`，首句为片头单行屏幕字「小 钢 珠」pt=0.04，对白从 pt=2.84 起）。真机复现两条路径：① 冷启动：预判写配色后，首句单行「小 钢 珠」到达时 `ass_note_text` 过早清除 `single_geometry_unknown`，重播时 `single_language_style_entries()` 按默认分支写入 `Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44`（挂起到 pt=2.67 落盘），对白「能不能别约在这里见面」显示长上下间距 + 缩小日文（用户图 1）；② 续播（`start=5.238`）：`file-loaded` 加载链直接写叠层（无配色），空档 `FLUSH #=0` 清空 → 变回原样式紧贴（用户图 2），随后检测链才 EAGER 套用。修复：`runtime.single_geometry_unknown` 语义改为「流媒体几何尚未判定」——`style_list_reset()` 在流媒体置 true（本地保持 false），`ass_note_text` 不再一进来就清标志，仅在 layered 判定成功或拿到 ≥2 行对白（natural 判定完成）时清除；期间 `single_language_style_entries()` 返回 `{}`，只写配色不写叠层；`reinspect_track()` 换轨时重新置 true。单测新增 T71 六条（`geo-unknown-preapply-no-layout` / `geo-unknown-single-line-no-layout` / `geo-unknown-layered-no-layout` / `geo-unknown-resume-load-no-layout` / `geo-known-natural-no-layout` / `geo-known-same-layer-writes-layout`），总 **569 条全绿**；07 集冷启动与续播 GPU 截屏确认「能不能别约在这里见面」「而且我讨厌小钢珠」均为白字纯黑描边 + 原生紧贴行距，无叠层、无「叠层→原样」跳变；E2E **374 条 PASS / 0 FAIL**。
+
+- **v1.0.27 前面有 OP / 前段无对白时正片不自动套用预设**：检测链曾把 OP 歌词 / Staff / Title / ED 等非对白字幕当作对白采样，一旦判「标准黑白」即 `inspect_done=true` 锁死，之后真正的灰紫对白永不重检。新增 `runtime.current_subtitle_is_non_dialogue()`（解析 `sub-text/ass-full` 的 `Dialogue:` Style 名，全部命中 `non_dialogue_ass_style` 才判非对白），`run_inspect` 与 `sub-text` 观察器在非对白段跳过采样、不置 `inspect_done`、不消耗 `inspect_total` / `inspect_attempts`，按 `inspect_retry_delay` 有界等待（`non_dialogue_wait` ≤ 900）；加载期预判放行 pt ≤ 1 的非对白句中窗口，`runtime.early_preapplied` 为真时短路像素检测。单测新增 T70 五条（OP 不锁死 / OP→对白 / ED 不锁死 / ED→小剧场有空档 / ED→小剧场无空档紧接），总 **563 条全绿**；复现片与真实流冷启动/定位起播均验证通过。
+
 - **v1.0.26 断点续播 / 定位起播时自动预设「没有变化」**：生产配置 `save-position-on-quit=yes` + `watch-later-options=start,vid,aid,sid` 恢复起点（实测 `start=20.32, sid=1`）时，`sub-ass-extradata` 与首句字幕几乎同时到达。v1.0.25 加载期预判把配色写入交给 `style_list_write`，因已进句中被门禁挂起到空档（或写得稍早时解码器重建与 CN/JP 字幕包投递撞车，只找回日文、中字整句丢失），当前句保持原灰紫描边 `#4A4243`、黑描边几乎为 0 —— 真机复现用户报障。现给预判加硬边界 **仅 `playback-time ≤ 1.0` 且未进句中**（真正冷启动窗口）：续播 / 定位起播一律跳过预判，交回原像素检测 + v1.0.23 eager 回退 seek 重 demux 找回整句；若预判调用期内首句竞态到达产生 `style_list_pending`，立即清空挂起值并调用 `style_list_eager_write(pending)` 走 eager，绝不静默挂起。单测新增 `early-preapply-resume-not-early`（pt=20.3 且 sub-text 空时不预判、不挂起、不 seek），总 **558 条全绿**；真实流断点续播验证：1.2s 后检测链 EAGER-WRITE + REDISPLAY-SEEK，`PrimaryColour=&H00FFFFFF | OutlineColour=&H00000000` 生效，双语完整、原生紧贴几何。
-
-
 
 - **v1.0.25 修复 v1.0.24 加载期预判在初次启动时引入的两个回归**：用户三图对照实证（正确套用版 / 错误版 / 原片版）：① **双语行距与日文字号错误**——v1.0.24 的 ASS 头预判在首句 `sub-text/ass-full` 到达之前调用 `apply_all`，`single_layered_native` / `single_natural_order` 尚未建立，`single_language_style_entries()` 写出显式 `Dial-CN.MarginV=62` / `Dial-JP.MarginV=10` / `Dial-JP.Fontsize=44` 叠层，把原版紧贴排版改成更大的中文间距 + 被缩小的日文；流上首句的清理写入又被 v1.0.22 门禁推迟到空档，导致首句乃至整段保持错误几何。现新增 `runtime.single_geometry_unknown`（预判期置 true，首句 `ass_note_text` 或换文件复位），`single_language_style_entries()` 在此窗口直接返回 `{}`，解码器 init 直接用原生 ASS 几何，只写 `PrimaryColour` / `OutlineColour` 配色。② **左上角报告与弹幕启动提示撞字串行**——预判在 `pt≈0.2` 弹 6s 报告，正好与 uosc_danmaku 的 3s「匹配内容 / 弹幕加载完成」共用 `n7` 左上 `ass-events` overlay，两行文字互相覆盖。现加载期无感预判不弹报告（`runtime.last_report_show=false`），结果直接体现在第一句画面上，排查用 `SUBSTYLE_GATE_DEBUG=1` / API 快照。另补两条竞态守卫：预判期 `runtime.early_preapply_active` 禁止 eager seek（首句竞态到达改走门禁挂起）；`sid=auto→1` 初始解析（`runtime.early_preapplied` + `runtime.initial_sid_resolved`）不触发 `reinspect_track()` 撤销自动预设重检，避免定位起播时无谓回跳。单测新增 `early-preapply-no-layout-override` / `early-preapply-no-osd-report` 并把 `sid` 解析纳入 `early-preapply-no-late-inspect`，总 **557 条全绿**；真实流冷启动与 `--start=19` 定位起播样式表均只剩 `PrimaryColour=&H00FFFFFF | OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` / `EAGER-WRITE` / `REDISPLAY-SEEK`，几何与原片紧贴排版一致。
 
@@ -28,7 +30,7 @@
 
 ### 验证
 
-- 单测 **563 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
+- 单测 **569 条全绿**；conf 52 项 PASS；完整独立仓库 E2E 15 组 5a–5o **374 条 PASS / 0 FAIL**（生产整合包预计 381 条）；真实流（torrserver）首句双语验证通过。
 
 ## [1.0.20] - 2026-12-31
 

@@ -1841,3 +1841,18 @@ v1.0.24 上线后用户三图对照发现两处回归：正确套用版与原片
 | 检测链 | `run_inspect` 与 `sub-text` 观察器遇非对白段跳过采样、不置 `inspect_done`、不消耗 `inspect_total` / `inspect_attempts`，按 `inspect_retry_delay` 有界等待（900 次）；`runtime.early_preapplied` 为真时短路像素检测；`file-loaded` / 切轨经 `style_list_reset` 清零 `non_dialogue_wait` |
 | 加载期预判 | `pt ≤ 1.0` 冷启动硬边界不变；允许「句中但全为非对白」时仍走零 seek ASS 头预判 |
 | 验证 | 单测 **563 条全绿**（T70 五条：OP→对白两条 + ED→小剧场三条，`ed-then-omake-applies-preset` 有空档、`ed-omake-nogap-applies-preset` 无空档紧接）；ED→小剧场复现片有空档 `pt=5.08`、无空档 `pt=4.60` 均写入 `PrimaryColour` / `OutlineColour`；复现片 7.08s 正片对白即写入 `PrimaryColour=&H00FFFFFF` / `OutlineColour=&H00000000`；真实流冷启动零 seek 预判、定位起播 EAGER-WRITE + REDISPLAY-SEEK 均完好；E2E 15 组 **374 条 PASS / 0 FAIL** |
+
+### 26.16 v1.0.28：流媒体几何未知窗口（修复 07 集先长间距后原样式）
+
+用户报障 07 集「一开始是长上下间距，后面又变回原字幕样式」。07 集首句是片头单行屏幕字「小 钢 珠」（pt=0.04），对白从 pt=2.84 起。真机两条路径复现：
+
+| 路径 | 现象 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 冷启动（pt≈0 预判） | pt=2.71 样式表 = 叠层 + 配色 → 「能不能别约在这里见面」长上下间距 + 缩小日文（图 1） | 首句单行到达时 `ass_note_text` 立即清 `single_geometry_unknown`，此时 layered / natural 尚未判定，`single_language_style_entries()` 按默认分支写 `Dial-CN.MarginV=62 / Dial-JP.MarginV=10 / Dial-JP.Fontsize=44` | `single_geometry_unknown` 只在 layered 判定成功或拿到 ≥2 行对白（natural 判定完成）时清除；单行/空档期间保持 true，只写配色不写叠层 |
+| 续播（start=5.238） | pt=5.24 样式表 = 叠层（无配色）→ pt=6.42 空档清空 → 原样式紧贴（图 2）→ 之后才 EAGER 写配色 | `file-loaded` 加载链在几何未知时直接写叠层，空档 `FLUSH #=0` 清空造成「叠层→原样→黑边」跳变 | `style_list_reset()` 对流媒体置 `single_geometry_unknown=true`（本地保持 false，保留 T64/E2E 契约）；`reinspect_track()` 换轨重新置 true |
+
+| 验证 | 结果 |
+| --- | --- |
+| 单测 | **569 条全绿**（T71 六条：预判无叠层 / 单行无叠层 / layered 无叠层 / 续播加载链无叠层 / natural 无 MarginV / 同 Layer 判定后才写叠层） |
+| 真机 07 集 | 冷启动与续播 GPU 截屏：`能不能别约在这里见面`、`而且我讨厌小钢珠` 均白字纯黑描边 + 原生紧贴行距；`STYLE` 全程只有 `PrimaryColour=&H00FFFFFF \| OutlineColour=&H00000000`，无 `MarginV` / `Fontsize` 叠层 |
+| E2E | 15 组 **374 条 PASS / 0 FAIL** |
